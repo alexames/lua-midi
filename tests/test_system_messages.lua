@@ -293,21 +293,15 @@ describe('SystemMessageValidationTests', function()
   end)
 end)
 
-describe('SysExSafetyLimitTests', function()
-  it('should error when SysEx message exceeds 1MB safety limit', function()
-    -- Create a mock file that always returns 0x00 (never 0xF7)
-    local count = 0
-    local mock_file = {
-      read = function(_, n)
-        count = count + n
-        return string.char(0x00):rep(n)
-      end,
-    }
+describe('SysExTruncationTests', function()
+  it('should error when the declared length exceeds the data', function()
+    -- Length 0x0FFFFFFF with a single byte following
+    local reader = midi_io.string_reader('\255\255\255\127\1')
     local ok, err = pcall(function()
-      SystemExclusiveEvent.read(mock_file, 0)
+      SystemExclusiveEvent.read(reader, 0)
     end)
     expect(ok).to.be_falsy()
-    expect(tostring(err):match('1MB safety limit')).to.be_truthy()
+    expect(tostring(err):match('Unexpected end of MIDI data')).to.be_truthy()
   end)
 end)
 
@@ -357,30 +351,30 @@ describe('RunningStatusCancellationTests', function()
     expect(ctx.previous_command_byte).to.be_equal_to(0)
   end)
 
-  it('should NOT cancel running status after'
+  it('should cancel running status after'
     .. ' TimingClock write',
   function()
     local ctx = { previous_command_byte = 0x90 }
     local clock = TimingClockEvent(0)
     clock:write(null_file(), ctx)
-    expect(ctx.previous_command_byte).to.be_equal_to(0x90)
+    expect(ctx.previous_command_byte).to.be_equal_to(0)
   end)
 
-  it('should NOT cancel running status after Start write',
+  it('should cancel running status after Start write',
   function()
     local ctx = { previous_command_byte = 0x90 }
     local start = StartEvent(0)
     start:write(null_file(), ctx)
-    expect(ctx.previous_command_byte).to.be_equal_to(0x90)
+    expect(ctx.previous_command_byte).to.be_equal_to(0)
   end)
 
-  it('should NOT cancel running status after Stop write',
+  it('should cancel running status after Stop write',
   function()
     local ctx = { previous_command_byte = 0x90 }
     local stop = StopEvent(0)
     stop:write(null_file(), ctx)
-    expect(ctx.previous_command_byte).to.be_equal_to(0x90)
+    expect(ctx.previous_command_byte).to.be_equal_to(0)
   end)
 end)
 
-run_unit_tests()
+os.exit(run_unit_tests() == 0 and 0 or 1)

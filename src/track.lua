@@ -7,7 +7,7 @@
 -- a byte length and written
 -- with the 'MTrk' header prefix.
 --
--- @module midi.track
+-- @module lua-midi.track
 -- @copyright 2024 Alexander Ames
 -- @license MIT
 -- @usage
@@ -47,6 +47,8 @@ Track = class 'Track' {
   end,
 
   --- Serialize track event data to a string buffer.
+  -- Appends the End of Track event every track must finish with if the
+  -- last event is not one already.
   -- @return string The serialized track data
   -- @local
   _serialize_events = function(self)
@@ -58,6 +60,10 @@ Track = class 'Track' {
     for _, event in ipairs(self.events) do
       event:write(buffer, context)
     end
+    local last = self.events[#self.events]
+    if not last or last.class ~= midi_event.EndOfTrackEvent then
+      midi_event.EndOfTrackEvent(0):write(buffer, context)
+    end
     return table.concat(parts)
   end,
 
@@ -67,27 +73,29 @@ Track = class 'Track' {
   -- @return Track A Track object populated with parsed events
   -- @raise error if 'MTrk' header is missing or track is malformed
   read = function(file)
-    local track = Track()
     assert(file:read(4) == 'MTrk', "Expected 'MTrk' chunk")
+    return Track._read_body(file)
+  end,
 
+  --- Read a track chunk whose 'MTrk' identifier is already consumed.
+  -- @param file file A binary input file handle
+  -- @return Track A Track object populated with parsed events
+  -- @local
+  _read_body = function(file)
+    local track = Track()
     local track_byte_length = midi_io.readUInt32be(file)
+    local reader = midi_io.string_reader(
+      midi_io.readBytes(file, track_byte_length))
     local context = _new_context()
-    local end_of_track = file:seek() + track_byte_length
-
-    -- Read events until the declared byte length is consumed
-    while file:seek() ~= end_of_track do
-      assert(
-        file:seek() < end_of_track,
-        compat.format(
-          'Read too many bytes for track (got %i, expected %i)',
-          file:seek(), end_of_track))
-      table.insert(track.events, midi_event.Event.read(file, context))
+    -- An event running past the declared length raises an EOF error.
+    while reader:seek() < track_byte_length do
+      table.insert(track.events, midi_event.Event.read(reader, context))
     end
-
     return track
   end,
 
   --- Write a Track to the given file handle.
+  -- An End of Track event is added if the track does not end with one.
   -- Serializes events to a buffer in a single pass, then
   -- writes the header with the correct byte length.
   -- @function Track:write

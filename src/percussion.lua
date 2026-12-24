@@ -3,7 +3,7 @@
 -- These correspond to the standard GM percussion map on MIDI channel 10
 -- (note numbers 27-87).
 --
--- @module midi.percussion
+-- @module lua-midi.percussion
 -- @copyright 2024 Alexander Ames
 -- @license MIT
 -- @usage

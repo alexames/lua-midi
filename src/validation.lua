@@ -6,7 +6,7 @@
 -- (false, error_message) on failure.
 -- All assert_* functions throw an error if validation fails.
 --
--- @module midi.validation
+-- @module lua-midi.validation
 -- @copyright 2024 Alexander Ames
 -- @license MIT
 -- @usage
@@ -37,12 +37,15 @@ local function _validate_integer_range(value, name, min, max)
   if type(value) ~= 'number' then
     return false, name .. ' must be a number'
   end
+  if value ~= value or value == math.huge or value == -math.huge then
+    return false, name .. ' must be finite'
+  end
   if value ~= math.floor(value) then
     return false, compat.format('%s must be an integer, got %g', name, value)
   end
   if value < min or value > max then
     return false, compat.format(
-      '%s must be %d-%d, got %d', name, min, max, value)
+      '%s must be %d-%d, got %.0f', name, min, max, value)
   end
   return true
 end
@@ -233,6 +236,42 @@ function assert_3bit(value, name)
   if not valid then error(err, 2) end
 end
 
+--- Validate an 8-bit data value (0-255).
+-- @param value number The value to validate
+-- @param name string Optional name for error messages (default "Value")
+-- @return boolean True if valid, false otherwise
+-- @return string|nil Error message if invalid
+function validate_8bit(value, name)
+  return _validate_integer_range(value, name or 'Value', 0, 255)
+end
+
+--- Assert that an 8-bit value is valid, throws error if not.
+-- @param value number The value to validate
+-- @param name string Optional name for error messages (default "Value")
+-- @raise error if value is invalid
+function assert_8bit(value, name)
+  local valid, err = validate_8bit(value, name)
+  if not valid then error(err, 2) end
+end
+
+--- Validate a 16-bit data value (0-65535).
+-- @param value number The value to validate
+-- @param name string Optional name for error messages (default "Value")
+-- @return boolean True if valid, false otherwise
+-- @return string|nil Error message if invalid
+function validate_16bit(value, name)
+  return _validate_integer_range(value, name or 'Value', 0, 65535)
+end
+
+--- Assert that a 16-bit value is valid, throws error if not.
+-- @param value number The value to validate
+-- @param name string Optional name for error messages (default "Value")
+-- @raise error if value is invalid
+function assert_16bit(value, name)
+  local valid, err = validate_16bit(value, name)
+  if not valid then error(err, 2) end
+end
+
 --- Validate a MIDI tempo value in microseconds per quarter note.
 -- Must fit in 3 bytes (1-16777215).
 -- @param tempo number The tempo value to validate
@@ -295,13 +334,17 @@ function validate_denominator(denominator)
   if type(denominator) ~= 'number' then
     return false, 'Denominator must be a number'
   end
+  if denominator ~= denominator or denominator == math.huge
+      or denominator == -math.huge then
+    return false, 'Denominator must be finite'
+  end
   if denominator ~= math.floor(denominator) then
     return false, compat.format(
       'Denominator must be an integer, got %g', denominator)
   end
   if denominator < 1 or denominator > 256 then
     return false, compat.format(
-      'Denominator must be 1-256, got %d', denominator)
+      'Denominator must be 1-256, got %.0f', denominator)
   end
   if compat.band(denominator, denominator - 1) ~= 0 then
     return false, compat.format(
@@ -398,6 +441,27 @@ end
 -- @raise error if fractional frames is invalid
 function assert_smpte_fractional_frames(fractional_frames)
   local valid, err = validate_smpte_fractional_frames(fractional_frames)
+  if not valid then error(err, 2) end
+end
+
+--- Validate a SMPTE frame rate (24, 25, 29.97, or 30).
+-- @param frame_rate number The frame rate to validate
+-- @return boolean True if valid, false otherwise
+-- @return string|nil Error message if invalid
+function validate_smpte_frame_rate(frame_rate)
+  if frame_rate == 24 or frame_rate == 25
+      or frame_rate == 29.97 or frame_rate == 30 then
+    return true
+  end
+  return false, 'SMPTE frame rate must be 24, 25, 29.97 or 30, got '
+    .. tostring(frame_rate)
+end
+
+--- Assert that a SMPTE frame rate is valid, throws error if not.
+-- @param frame_rate number The frame rate to validate
+-- @raise error if the frame rate is invalid
+function assert_smpte_frame_rate(frame_rate)
+  local valid, err = validate_smpte_frame_rate(frame_rate)
   if not valid then error(err, 2) end
 end
 

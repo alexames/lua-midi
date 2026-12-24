@@ -540,4 +540,4 @@ describe('CloneTests', function()
   end)
 end)
 
-run_unit_tests()
+os.exit(run_unit_tests() == 0 and 0 or 1)

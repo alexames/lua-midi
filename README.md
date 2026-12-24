@@ -22,6 +22,17 @@ print(song:get_format_name())
 
 -- Create events
 local note_on = midi.event.NoteBeginEvent(0, 0, 60, 100)
+local violin = midi.event.ProgramChangeEvent(0, 0, midi.instrument.violin)
+local tempo = midi.event.SetTempoEvent(0, 500000)
+local waltz = midi.event.TimeSignatureEvent(0, {numerator = 3, denominator = 4})
+local title = midi.event.SequenceNameEvent(0, 'My Song')
+
+-- Write a MIDI file; End of Track events are added where missing
+local track = midi.Track{title, tempo, waltz, violin, note_on}
+midi.MidiFile{format = 0, ticks = 480, tracks = {track}}:write('new.mid')
+
+-- Convert to and from strings
+local copy = midi.MidiFile.from_bytes(song:__tobytes())
 ```
 
 ## Dependencies
@@ -56,11 +67,13 @@ ldoc .
 
 ## Running Tests
 
-Each test file runs on its own, with llx and lua-midi on the package path,
-on any supported interpreter:
+Each test file runs on its own, with llx on the package path, on any
+supported interpreter. `support/use_sources.lua` loads lua-midi from `src/`;
+without it, an installed lua-midi would be tested instead:
 
 ```sh
 cd tests
+export LUA_INIT=@support/use_sources.lua
 lua5.4 test_event.lua
 luajit test_portability.lua
 ```
