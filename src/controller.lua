@@ -28,6 +28,9 @@ local band, rshift = compat.band, compat.rshift
 
 --- Controller enumeration.
 -- Maps controller names to numbers. Undefined controllers are omitted.
+-- Events hold plain numbers, which never equal a member of an enum, so
+-- compare with its value:
+-- `event.controller_number == controller.sustain_pedal.value`.
 -- @table controller
 controller = llx.enum 'controller' {
   -- 0-31: Continuous controllers

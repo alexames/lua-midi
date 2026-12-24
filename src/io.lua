@@ -83,6 +83,32 @@ function readBytes(file, n)
   return table.concat(parts)
 end
 
+--- Read a run of bytes from a file, or as many of them as there are.
+-- @param file file An open file handle for reading
+-- @param n number The number of bytes to read
+-- @return string The bytes read, fewer than n if the file ends first
+function readAvailable(file, n)
+  local parts = {}
+  while n > 0 do
+    local bytes = file:read(math.min(n, 65536))
+    if not bytes or #bytes == 0 then break end
+    parts[#parts + 1] = bytes
+    n = n - #bytes
+  end
+  return table.concat(parts)
+end
+
+--- Write a run of bytes to a file.
+-- File handles report a failure by returning nil and a message. Writers
+-- that return nothing at all are taken to have succeeded.
+-- @param file file An open file handle for writing
+-- @param bytes string The bytes to write
+-- @raise error if the file reports a failure
+function writeBytes(file, bytes)
+  local ok, message = file:write(bytes)
+  if not ok and message then error(message, 2) end
+end
+
 --- Read a 32-bit unsigned integer from a file in big-endian byte order.
 -- @param file file An open file handle for reading
 -- @return number The 32-bit integer value

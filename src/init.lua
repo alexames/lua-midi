@@ -8,6 +8,7 @@
 -- * `lua-midi.tempo_map` - Conversion between ticks and seconds
 -- * `lua-midi.event` - All MIDI event classes (available as `midi.event.*`)
 -- * `lua-midi.instrument` - General MIDI instrument definitions
+-- * `lua-midi.percussion` - General MIDI percussion note numbers
 -- * `lua-midi.controller` - Controller names and RPN/NRPN helpers
 -- * `lua-midi.validation` - MIDI file validation utilities
 --
