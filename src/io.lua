@@ -13,6 +13,13 @@ local compat = require 'llx.compat'
 local band, bor = compat.band, compat.bor
 local lshift, rshift = compat.lshift, compat.rshift
 
+-- Names looked up in the module environment go through a function, which is
+-- slow for those used on every event.
+local assert, error, math, string, table = assert, error, math, string, table
+
+-- Called directly, as llx looks up the methods of strings with a function
+local byte, char = string.byte, string.char
+
 -- Set up module environment
 local _ENV, _M = llx.environment.create_module_environment()
 
@@ -45,9 +52,7 @@ end
 -- @param i number The integer to write (0 <= i <= 0xFF)
 function writeUInt8be(file, i)
   assert(i >= 0 and i <= 0xFF, 'writeUInt8be: value out of range')
-  file:write(
-    string.char(
-      band(i, 0xFF)))  -- Single byte
+  file:write(char(i))
 end
 
 --- Read exactly n bytes from a file, or error on short/EOF read.
@@ -64,6 +69,12 @@ local function _read_bytes(file, n)
       n, bytes and #bytes or 0), 3)
   end
   return bytes
+end
+
+--- Read one byte from a file.
+-- @local
+local function _read_byte(file)
+  return byte(_read_bytes(file, 1), 1)
 end
 
 --- Read a run of bytes from a file.
@@ -114,7 +125,7 @@ end
 -- @return number The 32-bit integer value
 -- @raise error on unexpected EOF
 function readUInt32be(file)
-  local a, b, c, d = _read_bytes(file, 4):byte(1, 4)
+  local a, b, c, d = byte(_read_bytes(file, 4), 1, 4)
   return bor(bor(lshift(a, 24), lshift(b, 16)), bor(lshift(c, 8), d))
 end
 
@@ -124,7 +135,7 @@ end
 -- @return number The 32-bit integer value
 -- @raise error on unexpected EOF
 function readUInt32le(file)
-  local a, b, c, d = _read_bytes(file, 4):byte(1, 4)
+  local a, b, c, d = byte(_read_bytes(file, 4), 1, 4)
   return a + b * 0x100 + c * 0x10000 + d * 0x1000000
 end
 
@@ -133,7 +144,7 @@ end
 -- @return number The 16-bit integer value
 -- @raise error on unexpected EOF
 function readUInt16be(file)
-  local a, b = _read_bytes(file, 2):byte(1, 2)
+  local a, b = byte(_read_bytes(file, 2), 1, 2)
   return bor(lshift(a, 8), b)
 end
 
@@ -142,7 +153,7 @@ end
 -- @return number The 8-bit integer value
 -- @raise error on unexpected EOF
 function readUInt8be(file)
-  return _read_bytes(file, 1):byte(1)
+  return _read_byte(file)
 end
 
 --- Write a 14-bit value as two 7-bit bytes, LSB first.
@@ -175,9 +186,9 @@ end
 function readVLQ(file)
   local value = 0
   for _ = 1, 4 do
-    local byte = readUInt8be(file)
-    value = lshift(value, 7) + band(byte, 0x7F)
-    if band(byte, 0x80) == 0 then return value end
+    local next_byte = _read_byte(file)
+    if next_byte < 0x80 then return value * 0x80 + next_byte end
+    value = value * 0x80 + next_byte - 0x80
   end
   error('Variable-length quantity is longer than 4 bytes', 2)
 end
@@ -191,6 +202,10 @@ end
 function writeVLQ(file, value)
   assert(value >= 0 and value <= 0x0FFFFFFF and value % 1 == 0,
     'writeVLQ: value out of range')
+  if value <= 0x7F then  -- by far the most common case
+    file:write(char(value))
+    return
+  end
   -- Emit continuation bytes as needed (MSB = 1).
   -- Each continuation byte carries 7 bits of the value with MSB set.
   -- Uses cascading if (not elseif) so all necessary bytes are written.
@@ -200,9 +215,7 @@ function writeVLQ(file, value)
   if value > 0x3FFF then
     writeUInt8be(file, bor(band(rshift(value, 14), 0x7F), 0x80))
   end
-  if value > 0x7F then
-    writeUInt8be(file, bor(band(rshift(value, 7), 0x7F), 0x80))
-  end
+  writeUInt8be(file, bor(band(rshift(value, 7), 0x7F), 0x80))
   -- Final byte (MSB = 0)
   writeUInt8be(file, band(value, 0x7F))
 end
