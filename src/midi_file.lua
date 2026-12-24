@@ -109,6 +109,23 @@ local function _decode_smpte(ticks_raw)
   return SmpteDivision(frame_rate, ticks_per_frame)
 end
 
+--- Extract the MIDI file held by a RIFF MIDI (.rmi) file.
+-- @param file file File handle positioned after the 'RIFF' identifier
+-- @return string Contents of the 'data' chunk
+-- @raise error if the file holds no MIDI data
+-- @local
+local function _read_riff(file)
+  midi_io.readUInt32le(file)  -- container size; the chunks have their own
+  assert(file:read(4) == 'RMID', 'RIFF file does not hold MIDI data')
+  while true do
+    local chunk_type = file:read(4)
+    assert(chunk_type and #chunk_type == 4, 'RIFF file has no data chunk')
+    local size = midi_io.readUInt32le(file)
+    if chunk_type == 'data' then return midi_io.readBytes(file, size) end
+    midi_io.readBytes(file, size + size % 2)  -- padded to an even length
+  end
+end
+
 --- MidiFile class for reading and writing Standard MIDI Files (SMF).
 -- @type MidiFile
 -- @field format number Format type (0, 1, or 2)
@@ -272,11 +289,16 @@ MidiFile = class 'MidiFile' {
 
   --- Internal function to read a MidiFile from an open file handle.
   -- @param file file File handle opened in binary read mode
+  -- @param options table Optional; see `read`
   -- @return MidiFile Parsed MIDI file
   -- @local
-  _read_file = function(file)
+  _read_file = function(file, options)
+    local file_type = file:read(4)
+    if file_type == 'RIFF' then
+      return MidiFile.from_bytes(_read_riff(file), options)
+    end
+    assert(file_type == 'MThd', 'Invalid MIDI file header')
     local midi_file = MidiFile()
-    assert(file:read(4) == 'MThd', 'Invalid MIDI file header')
     local header_length = midi_io.readUInt32be(file)
     assert(header_length >= 6, 'Invalid MIDI header length')
     midi_file.format = midi_io.readUInt16be(file)
@@ -300,7 +322,7 @@ MidiFile = class 'MidiFile' {
           tracks_count, #midi_file.tracks))
       end
       if chunk_type == 'MTrk' then
-        table.insert(midi_file.tracks, midi_track.Track._read_body(file))
+        table.insert(midi_file.tracks, midi_track.Track._read_body(file, options))
       else
         -- Chunks of an unknown type are to be ignored.
         midi_io.readBytes(file, midi_io.readUInt32be(file))
@@ -310,31 +332,40 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Read a MidiFile from a filename or file handle.
+  -- RIFF MIDI (.rmi) files are read as well.
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
+  -- @param options table Optional settings. With `lenient = true`, data
+  --   bytes above 127 in channel events are read as 127, and meta events
+  --   with invalid data are kept as plain `MetaEvent`s, instead of either
+  --   making the file unreadable.
   -- @return MidiFile Parsed MIDI file
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')
+  -- local damaged = MidiFile.read('damaged.mid', {lenient = true})
   -- -- or with file handle
   -- local f = io.open('song.mid', 'rb')
   -- local song = MidiFile.read(f)
   -- f:close()
-  read = function(file_or_filename)
+  read = function(file_or_filename, options)
     if type(file_or_filename) == 'string' then
-      return with(assert(io.open(file_or_filename, 'rb')), MidiFile._read_file)
+      return with(assert(io.open(file_or_filename, 'rb')), function(file)
+        return MidiFile._read_file(file, options)
+      end)
     else
-      return MidiFile._read_file(file_or_filename)
+      return MidiFile._read_file(file_or_filename, options)
     end
   end,
 
   --- Read a MidiFile from a string holding the contents of a MIDI file.
   -- The counterpart of `__tobytes`.
   -- @param bytes string Binary MIDI file data
+  -- @param options table Optional; see `read`
   -- @return MidiFile Parsed MIDI file
   -- @raise error if the data is invalid
-  from_bytes = function(bytes)
-    return MidiFile._read_file(midi_io.string_reader(bytes))
+  from_bytes = function(bytes, options)
+    return MidiFile._read_file(midi_io.string_reader(bytes), options)
   end,
 
   --- Internal function to write a MidiFile to an open file handle.

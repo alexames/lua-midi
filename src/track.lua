@@ -70,23 +70,26 @@ Track = class 'Track' {
   --- Read a Track from the given file handle.
   -- Expects the 'MTrk' chunk header at the current file position.
   -- @param file file A binary input file handle
+  -- @param options table Optional; see `MidiFile.read`
   -- @return Track A Track object populated with parsed events
   -- @raise error if 'MTrk' header is missing or track is malformed
-  read = function(file)
+  read = function(file, options)
     assert(file:read(4) == 'MTrk', "Expected 'MTrk' chunk")
-    return Track._read_body(file)
+    return Track._read_body(file, options)
   end,
 
   --- Read a track chunk whose 'MTrk' identifier is already consumed.
   -- @param file file A binary input file handle
+  -- @param options table Optional; see `MidiFile.read`
   -- @return Track A Track object populated with parsed events
   -- @local
-  _read_body = function(file)
+  _read_body = function(file, options)
     local track = Track()
     local track_byte_length = midi_io.readUInt32be(file)
     local reader = midi_io.string_reader(
       midi_io.readBytes(file, track_byte_length))
     local context = _new_context()
+    context.lenient = options and options.lenient
     -- An event running past the declared length raises an EOF error.
     while reader:seek() < track_byte_length do
       table.insert(track.events, midi_event.Event.read(reader, context))

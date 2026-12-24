@@ -38,7 +38,8 @@ local function file_bytes(events, options)
 end
 
 local function read_events(events, options)
-  return MidiFile.from_bytes(file_bytes(events, options)).tracks[1].events
+  return MidiFile.from_bytes(file_bytes(events, options), options)
+    .tracks[1].events
 end
 
 -- The events of a track as written, without the chunk header and the
@@ -224,6 +225,55 @@ describe('Chunks', function()
     expect(ending()).to.be_equal_to('00 00 00 04 ' .. END_OF_TRACK)
     expect(ending(event.EndOfTrackEvent(0)))
       .to.be_equal_to('00 00 00 04 ' .. END_OF_TRACK)
+  end)
+end)
+
+describe('Lenient reading', function()
+  local lenient = {lenient = true}
+
+  it('should clamp data bytes only when asked to', function()
+    for hex, expected in pairs{
+      ['00 B6 07 80'] = event.ControllerChangeEvent(0, 6, 7, 127),
+      ['00 90 FF 40'] = event.NoteBeginEvent(0, 0, 127, 64),
+      ['00 E0 FF 01'] = event.PitchWheelChangeEvent(0, 0, 255),
+    } do
+      expect(pcall(read_events, hex .. END_OF_TRACK)).to.be_false()
+      local events = read_events(hex .. END_OF_TRACK, lenient)
+      expect(#events).to.be_equal_to(2)
+      expect(events[1] == expected).to.be_true()
+    end
+  end)
+
+  it('should keep meta events with invalid data', function()
+    for _, hex in ipairs{
+      '00 FF 59 02 0A 00', '00 FF 51 04 01 02 03 04', '00 FF 58 01 04',
+    } do
+      expect(pcall(read_events, hex .. END_OF_TRACK)).to.be_false()
+      local events = read_events(hex .. END_OF_TRACK, lenient)
+      expect(#events).to.be_equal_to(2)
+      expect(written(events[1])).to.be_equal_to(hex)
+    end
+  end)
+
+  it('should read valid data as usual', function()
+    local events = read_events('00 FF 51 03 07 A1 20' .. END_OF_TRACK, lenient)
+    expect(events[1] == event.SetTempoEvent(0, 500000)).to.be_true()
+  end)
+end)
+
+describe('RIFF files', function()
+  it('should be read, skipping other chunks', function()
+    local data = file_bytes(END_OF_TRACK)
+    local file = MidiFile.from_bytes(
+      bytes('52 49 46 46 00 00 00 00 52 4D 49 44')
+      .. bytes('44 49 53 50 03 00 00 00 01 02 03 00')
+      .. bytes('64 61 74 61') .. string.char(#data, 0, 0, 0) .. data)
+    expect(file:__tobytes()).to.be_equal_to(data)
+  end)
+
+  it('should be rejected without MIDI data', function()
+    expect(pcall(MidiFile.from_bytes, 'RIFF\4\0\0\0WAVE')).to.be_false()
+    expect(pcall(MidiFile.from_bytes, 'RIFF\4\0\0\0RMID')).to.be_false()
   end)
 end)
 
