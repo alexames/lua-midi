@@ -23,6 +23,10 @@
 local llx = require 'llx'
 local compat = require 'llx.compat'
 
+-- Names looked up in the module environment go through a function, which is
+-- slow for those used on every event.
+local error, math, tostring, type = error, math, tostring, type
+
 local _ENV, _M = llx.environment.create_module_environment()
 
 --- Validate that a value is an integer within a given range.
@@ -48,6 +52,14 @@ local function _validate_integer_range(value, name, min, max)
       '%s must be %d-%d, got %.0f', name, min, max, value)
   end
   return true
+end
+
+--- Whether a value is an integer within a given range.
+-- The assertions made for every event use it to pass valid values quickly.
+-- @local
+local function _is_integer_in(value, min, max)
+  return type(value) == 'number' and value >= min and value <= max
+    and value % 1 == 0
 end
 
 --- Validate a MIDI event time delta.
@@ -148,6 +160,7 @@ end
 -- @param time_delta number The time delta to validate
 -- @raise error if time delta is invalid
 function assert_time_delta(time_delta)
+  if _is_integer_in(time_delta, 0, 0x0FFFFFFF) then return end
   local valid, err = validate_time_delta(time_delta)
   if not valid then error(err, 2) end
 end
@@ -156,6 +169,7 @@ end
 -- @param channel number The channel to validate
 -- @raise error if channel is invalid
 function assert_channel(channel)
+  if _is_integer_in(channel, 0, 15) then return end
   local valid, err = validate_channel(channel)
   if not valid then error(err, 2) end
 end
@@ -164,6 +178,7 @@ end
 -- @param note number The note to validate
 -- @raise error if note is invalid
 function assert_note(note)
+  if _is_integer_in(note, 0, 127) then return end
   local valid, err = validate_note(note)
   if not valid then error(err, 2) end
 end
@@ -172,6 +187,7 @@ end
 -- @param velocity number The velocity to validate
 -- @raise error if velocity is invalid
 function assert_velocity(velocity)
+  if _is_integer_in(velocity, 0, 127) then return end
   local valid, err = validate_velocity(velocity)
   if not valid then error(err, 2) end
 end
@@ -180,6 +196,7 @@ end
 -- @param controller number The controller to validate
 -- @raise error if controller is invalid
 function assert_controller(controller)
+  if _is_integer_in(controller, 0, 127) then return end
   local valid, err = validate_controller(controller)
   if not valid then error(err, 2) end
 end
@@ -188,6 +205,7 @@ end
 -- @param program number The program to validate
 -- @raise error if program is invalid
 function assert_program(program)
+  if _is_integer_in(program, 0, 127) then return end
   local valid, err = validate_program(program)
   if not valid then error(err, 2) end
 end
@@ -197,6 +215,7 @@ end
 -- @param name string Optional name for error messages (default "Value")
 -- @raise error if value is invalid
 function assert_7bit(value, name)
+  if _is_integer_in(value, 0, 127) then return end
   local valid, err = validate_7bit(value, name)
   if not valid then error(err, 2) end
 end
@@ -205,6 +224,7 @@ end
 -- @param value number The pitch bend value to validate
 -- @raise error if pitch bend value is invalid
 function assert_pitch_bend(value)
+  if _is_integer_in(value, 0, 16383) then return end
   local valid, err = validate_pitch_bend(value)
   if not valid then error(err, 2) end
 end
@@ -250,6 +270,7 @@ end
 -- @param name string Optional name for error messages (default "Value")
 -- @raise error if value is invalid
 function assert_8bit(value, name)
+  if _is_integer_in(value, 0, 255) then return end
   local valid, err = validate_8bit(value, name)
   if not valid then error(err, 2) end
 end

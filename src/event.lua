@@ -41,11 +41,26 @@ local compat = require 'llx.compat'
 local midi_io = require 'lua-midi.io'
 local validation = require 'lua-midi.validation'
 
+-- Names looked up in the module environment go through a function, which is
+-- slow for those used on every event.
+local assert, error, ipairs, math, pairs = assert, error, ipairs, math, pairs
+local string, table, tostring = string, table, tostring
+local pcall, type = pcall, type
+
 local _ENV, _M = llx.environment.create_module_environment()
 local class = llx.class
 
 local band, bor = compat.band, compat.bor
 local lshift, rshift = compat.lshift, compat.rshift
+
+local readUInt8be, readVLQ = midi_io.readUInt8be, midi_io.readVLQ
+local writeUInt8be, writeVLQ = midi_io.writeUInt8be, midi_io.writeVLQ
+local assert_7bit = validation.assert_7bit
+local assert_channel = validation.assert_channel
+local assert_time_delta = validation.assert_time_delta
+
+-- Channel voice event classes by command byte, filled in below
+local event_types = {}
 
 --- Compute integer log base 2 of a power-of-two value.
 -- Avoids floating-point imprecision from math.log.
@@ -53,8 +68,10 @@ local lshift, rshift = compat.lshift, compat.rshift
 -- @return number The exponent p such that 2^p == n
 -- @local
 local function _ilog2(n)
-  assert(n > 0 and band(n, n - 1) == 0,
-    compat.format('_ilog2 requires a positive power of 2, got %s', tostring(n)))
+  if n <= 0 or band(n, n - 1) ~= 0 then
+    error(compat.format(
+      '_ilog2 requires a positive power of 2, got %s', tostring(n)))
+  end
   local p = 0
   while n > 1 do n = rshift(n, 1); p = p + 1 end
   return p
@@ -84,9 +101,18 @@ end
 -- is returned as it is for validation to reject.
 -- @local
 local function _read_data_byte(file, context, event_byte)
-  local byte = event_byte or midi_io.readUInt8be(file)
+  local byte = event_byte or readUInt8be(file)
   if byte > 0x7F and context.lenient then return 0x7F end
   return byte
+end
+
+--- Set the fields all channel voice events have.
+-- @local
+local function _init_channel_event(self, time_delta, channel)
+  assert_time_delta(time_delta)
+  assert_channel(channel)
+  self.time_delta = time_delta
+  self.channel = channel
 end
 
 --- Compare two arrays of bytes.
@@ -229,8 +255,8 @@ Event = class 'Event' {
   -- @return Event The parsed event
   read = function(file, context)
     context = context or { previous_command_byte = 0 }
-    local time_delta = TimedEvent._read_event_time(file)
-    local command_byte = midi_io.readUInt8be(file)
+    local time_delta = readVLQ(file)
+    local command_byte = readUInt8be(file)
     local event_byte = nil
 
     -- Handle 0xFF (Meta Event) - special case for MIDI files
@@ -262,8 +288,10 @@ Event = class 'Event' {
 
     local channel = band(command_byte, 0x0F)
     local command = band(command_byte, 0xF0)
-    local EventType = Event.types[command]
-    assert(EventType, compat.format('Unknown event command: 0x%02X', command))
+    local EventType = event_types[command]
+    if not EventType then
+      error(compat.format('Unknown event command: 0x%02X', command))
+    end
 
     if EventType.schema then
       -- Read arguments from file according to schema
@@ -288,22 +316,23 @@ Event = class 'Event' {
   write = function(self, file, context)
     context = context or { previous_command_byte = 0 }
     -- Fields may have been assigned since the constructor checked them.
-    validation.assert_channel(self.channel)
-    TimedEvent._write_event_time(file, self.time_delta)
+    assert_channel(self.channel)
+    writeVLQ(file, self.time_delta)
     local command_byte = bor(self.command, self.channel)
 
     if command_byte ~= context.previous_command_byte then
-      midi_io.writeUInt8be(file, command_byte)
+      writeUInt8be(file, command_byte)
       context.previous_command_byte = command_byte
     end
 
     if self.schema then
       for _, field in ipairs(self.schema) do
-        local byte = _enum_value(assert(
-          self[field],
-          compat.format('No field %s on Event', field)))
-        validation.assert_7bit(byte, field)
-        midi_io.writeUInt8be(file, byte)
+        local byte = _enum_value(self[field])
+        if not byte then
+          error(compat.format('No field %s on Event', field))
+        end
+        assert_7bit(byte, field)
+        writeUInt8be(file, byte)
       end
     end
   end,
@@ -381,10 +410,9 @@ NoteEndEvent = class 'NoteEndEvent' : extends(Event) {
   -- @param velocity number Release velocity (0-127)
   __init = function(self, time_delta, channel, note_number, velocity)
     note_number = _enum_value(note_number)
-    validation.assert_channel(channel)
+    _init_channel_event(self, time_delta, channel)
     validation.assert_note(note_number)
     validation.assert_velocity(velocity)
-    self.Event.__init(self, time_delta, channel)
     self.note_number = note_number
     self.velocity = velocity
   end,
@@ -408,10 +436,9 @@ NoteBeginEvent = class 'NoteBeginEvent' : extends(Event) {
   -- @param velocity number Attack velocity (0-127)
   __init = function(self, time_delta, channel, note_number, velocity)
     note_number = _enum_value(note_number)
-    validation.assert_channel(channel)
+    _init_channel_event(self, time_delta, channel)
     validation.assert_note(note_number)
     validation.assert_velocity(velocity)
-    self.Event.__init(self, time_delta, channel)
     self.note_number = note_number
     self.velocity = velocity
   end,
@@ -436,10 +463,9 @@ PolyphonicKeyPressureEvent =
   -- @param pressure number Pressure value (0-127)
   __init = function(self, time_delta, channel, note_number, pressure)
     note_number = _enum_value(note_number)
-    validation.assert_channel(channel)
+    _init_channel_event(self, time_delta, channel)
     validation.assert_note(note_number)
     validation.assert_7bit(pressure, 'Pressure')
-    self.Event.__init(self, time_delta, channel)
     self.note_number = note_number
     self.pressure = pressure
   end,
@@ -464,10 +490,9 @@ ControllerChangeEvent = class 'ControllerChangeEvent' : extends(Event) {
   -- @param value number Controller value (0-127)
   __init = function(self, time_delta, channel, controller_number, value)
     controller_number = _enum_value(controller_number)
-    validation.assert_channel(channel)
+    _init_channel_event(self, time_delta, channel)
     validation.assert_controller(controller_number)
     validation.assert_7bit(value, 'Controller value')
-    self.Event.__init(self, time_delta, channel)
     self.controller_number = controller_number
     self.value = value
   end,
@@ -490,9 +515,8 @@ ProgramChangeEvent = class 'ProgramChangeEvent' : extends(Event) {
   --   or a member of the instrument enum
   __init = function(self, time_delta, channel, new_program_number)
     new_program_number = _enum_value(new_program_number)
-    validation.assert_channel(channel)
+    _init_channel_event(self, time_delta, channel)
     validation.assert_program(new_program_number)
-    self.Event.__init(self, time_delta, channel)
     self.new_program_number = new_program_number
   end,
   schema = { 'new_program_number' },
@@ -513,9 +537,8 @@ ChannelPressureChangeEvent =
   -- @param channel number MIDI channel (0-15)
   -- @param pressure number Pressure value (0-127)
   __init = function(self, time_delta, channel, pressure)
-    validation.assert_channel(channel)
+    _init_channel_event(self, time_delta, channel)
     validation.assert_7bit(pressure, 'Pressure')
-    self.Event.__init(self, time_delta, channel)
     self.pressure = pressure
   end,
   schema = { 'pressure' },
@@ -537,9 +560,8 @@ PitchWheelChangeEvent = class 'PitchWheelChangeEvent' : extends(Event) {
   -- @param channel number MIDI channel (0-15)
   -- @param value number Pitch bend value (0-16383, center = 8192)
   __init = function(self, time_delta, channel, value)
-    validation.assert_channel(channel)
+    _init_channel_event(self, time_delta, channel)
     validation.assert_pitch_bend(value)
-    self.Event.__init(self, time_delta, channel)
     self.value = value
   end,
 
@@ -556,6 +578,7 @@ PitchWheelChangeEvent = class 'PitchWheelChangeEvent' : extends(Event) {
     midi_io.writeUInt14le(file, self.value)
   end,
 
+  schema = false,  -- the value takes two bytes, so it is not in a schema
   fields = { 'value' },
   command = 0xE0,
 }
@@ -1576,10 +1599,12 @@ local event_type_list = {
   PitchWheelChangeEvent,
 }
 
-local event_types = {}
 Event.types = event_types
 for _, v in ipairs(event_type_list) do
   event_types[v.command] = v
+  -- Looking up an inherited method is slow, and these are used on every event.
+  v.write = v.write
+  v.clone = v.clone
 end
 
 -- Register meta events by meta command

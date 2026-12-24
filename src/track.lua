@@ -25,8 +25,15 @@ local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local validation = require 'lua-midi.validation'
 
+-- Names looked up in the module environment go through a function, which is
+-- slow for those used on every event.
+local assert, ipairs, math, pcall, table = assert, ipairs, math, pcall, table
+local rawequal = rawequal
+local tostring, type = tostring, type
+
 local _ENV, _M = llx.environment.create_module_environment()
 local class = llx.class
+local EndOfTrackEvent = midi_event.EndOfTrackEvent
 
 --- Create a fresh running-status context for reading or writing events.
 -- @local
@@ -50,7 +57,7 @@ end
 --- Whether an event ends a track.
 -- @local
 local function _is_end(event)
-  return event.class == midi_event.EndOfTrackEvent
+  return rawequal(event.class, EndOfTrackEvent)
 end
 
 -- The longest delta time a variable-length quantity can hold
