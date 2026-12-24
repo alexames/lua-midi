@@ -442,9 +442,11 @@ ControllerChangeEvent = class 'ControllerChangeEvent' : extends(Event) {
   -- @function ControllerChangeEvent:__init
   -- @param time_delta number Delta time in ticks
   -- @param channel number MIDI channel (0-15)
-  -- @param controller_number number Controller number (0-127)
+  -- @param controller_number number|table Controller number (0-127), or a
+  --   member of the controller enum
   -- @param value number Controller value (0-127)
   __init = function(self, time_delta, channel, controller_number, value)
+    controller_number = _enum_value(controller_number)
     validation.assert_channel(channel)
     validation.assert_controller(controller_number)
     validation.assert_7bit(value, 'Controller value')
