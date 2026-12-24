@@ -3,7 +3,7 @@
 -- unsigned integers in big-endian format (network byte order).
 -- These functions are used for reading/writing MIDI file headers and events.
 --
--- @module midi.io
+-- @module lua-midi.io
 -- @copyright 2024 Alexander Ames
 -- @license MIT
 
@@ -66,6 +66,23 @@ local function _read_bytes(file, n)
   return bytes
 end
 
+--- Read a run of bytes from a file.
+-- Reads in bounded pieces, so a corrupt length raises an EOF error rather
+-- than reserving memory for data that is not there.
+-- @param file file An open file handle for reading
+-- @param n number The number of bytes to read
+-- @return string The bytes read
+-- @raise error on unexpected EOF
+function readBytes(file, n)
+  local parts = {}
+  while n > 0 do
+    local size = math.min(n, 65536)
+    parts[#parts + 1] = _read_bytes(file, size)
+    n = n - size
+  end
+  return table.concat(parts)
+end
+
 --- Read a 32-bit unsigned integer from a file in big-endian byte order.
 -- @param file file An open file handle for reading
 -- @return number The 32-bit integer value
@@ -118,14 +135,15 @@ end
 -- Used for both event time deltas and meta event data lengths.
 -- @param file file An open file handle for reading
 -- @return number The decoded value (0 to 0x0FFFFFFF)
--- @raise error on unexpected EOF
+-- @raise error on unexpected EOF, or if the quantity exceeds four bytes
 function readVLQ(file)
   local value = 0
-  repeat
+  for _ = 1, 4 do
     local byte = readUInt8be(file)
     value = lshift(value, 7) + band(byte, 0x7F)
-  until band(byte, 0x80) == 0
-  return value
+    if band(byte, 0x80) == 0 then return value end
+  end
+  error('Variable-length quantity is longer than 4 bytes', 2)
 end
 
 --- Write a MIDI variable-length quantity (VLQ) to a file.
@@ -133,7 +151,10 @@ end
 -- Used for both event time deltas and meta event data lengths.
 -- @param file file An open file handle for writing
 -- @param value number The value to encode (0 to 0x0FFFFFFF)
+-- @raise error if the value is not an integer in that range
 function writeVLQ(file, value)
+  assert(value >= 0 and value <= 0x0FFFFFFF and value % 1 == 0,
+    'writeVLQ: value out of range')
   -- Emit continuation bytes as needed (MSB = 1).
   -- Each continuation byte carries 7 bits of the value with MSB set.
   -- Uses cascading if (not elseif) so all necessary bytes are written.
@@ -148,6 +169,26 @@ function writeVLQ(file, value)
   end
   -- Final byte (MSB = 0)
   writeUInt8be(file, band(value, 0x7F))
+end
+
+--- Create a file-like reader over a string.
+-- The returned object supports `read(n)`, returning nil at the end, and
+-- `seek()`, returning the current offset.
+-- @param bytes string The data to read
+-- @return table A reader positioned at the start of the string
+function string_reader(bytes)
+  local position = 0
+  return {
+    read = function(_, n)
+      if position >= #bytes and n > 0 then return nil end
+      local result = string.sub(bytes, position + 1, position + n)
+      position = position + #result
+      return result
+    end,
+    seek = function()
+      return position
+    end,
+  }
 end
 
 --- Create a counting writer that tallies bytes written without storing them.

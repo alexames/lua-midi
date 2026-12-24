@@ -42,13 +42,14 @@ describe('TrackTests', function()
     expect(out:sub(1, 4)).to.be_equal_to('MTrk')
     -- NoteBeginEvent(0, 0, 60, 100) =
     --   delta(1) + command(1) + note(1) + velocity(1) = 4 bytes
-    -- Track length should be 4, stored as big-endian UInt32
+    -- End of Track, added on write = delta(1) + FF 2F 00 (3) = 4 bytes
+    -- Track length should be 8, stored as big-endian UInt32
     expect(out:byte(5)).to.be_equal_to(0)
     expect(out:byte(6)).to.be_equal_to(0)
     expect(out:byte(7)).to.be_equal_to(0)
-    expect(out:byte(8)).to.be_equal_to(4)
-    -- Total output: 4 (MTrk) + 4 (length) + 4 (event) = 12 bytes
-    expect(#out).to.be_equal_to(12)
+    expect(out:byte(8)).to.be_equal_to(8)
+    -- Total output: 4 (MTrk) + 4 (length) + 8 (events) = 16 bytes
+    expect(#out).to.be_equal_to(16)
   end)
 end)
 
@@ -112,4 +113,4 @@ describe('TrackCloneTests', function()
   end)
 end)
 
-run_unit_tests()
+os.exit(run_unit_tests() == 0 and 0 or 1)

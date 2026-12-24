@@ -11,7 +11,7 @@
 -- * Format 1: Multiple tracks, played synchronously (most common)
 -- * Format 2: Multiple independent patterns/sequences
 --
--- @module midi.midi_file
+-- @module lua-midi.midi_file
 -- @copyright 2024 Alexander Ames
 -- @license MIT
 -- @usage
@@ -36,8 +36,7 @@ local _ENV, _M = llx.environment.create_module_environment()
 local class = llx.class
 local with = llx.contextlib.with
 
-local band, bor = compat.band, compat.bor
-local lshift, rshift = compat.lshift, compat.rshift
+local band, rshift = compat.band, compat.rshift
 
 -- SMPTE frame rate lookup tables
 local _frame_rate_to_code = {
@@ -65,16 +64,21 @@ SmpteDivision = class 'SmpteDivision' {
   --- Create a new SmpteDivision.
   -- @function SmpteDivision:__init
   -- @param frame_rate number Frame rate (24, 25, 29.97, or 30)
-  -- @param ticks_per_frame number Ticks per frame
-  -- @raise error if frame_rate is not a valid SMPTE rate
+  -- @param ticks_per_frame number Ticks per frame (1-255)
+  -- @raise error if frame_rate is not a valid SMPTE rate, or
+  --   ticks_per_frame does not fit in a byte
   __init = function(self, frame_rate, ticks_per_frame)
     local frame_rate_code = _frame_rate_to_code[frame_rate]
     if not frame_rate_code then
       error(compat.format('Invalid SMPTE frame rate: %g', frame_rate))
     end
+    validation.assert_8bit(ticks_per_frame, 'Ticks per frame')
+    assert(ticks_per_frame > 0, 'Ticks per frame must be at least 1')
     self.frame_rate = frame_rate
     self.ticks_per_frame = ticks_per_frame
-    self.encoded = -bor(lshift(frame_rate_code, 8), ticks_per_frame)
+    -- The high byte is the negative frame rate in two's complement; the
+    -- low byte is the unsigned ticks per frame.
+    self.encoded = -frame_rate_code * 256 + ticks_per_frame
   end,
 
   __eq = function(self, other)
@@ -99,9 +103,8 @@ SmpteDivision = class 'SmpteDivision' {
 -- @return SmpteDivision SMPTE timing object
 -- @local
 local function _decode_smpte(ticks_raw)
-  local signed_ticks = ticks_raw - 65536
-  local frame_rate_code = rshift(-signed_ticks, 8)
-  local ticks_per_frame = band(-signed_ticks, 0xFF)
+  local frame_rate_code = 256 - rshift(ticks_raw, 8)
+  local ticks_per_frame = band(ticks_raw, 0xFF)
   local frame_rate = _code_to_frame_rate[frame_rate_code] or frame_rate_code
   return SmpteDivision(frame_rate, ticks_per_frame)
 end
@@ -274,9 +277,8 @@ MidiFile = class 'MidiFile' {
   _read_file = function(file)
     local midi_file = MidiFile()
     assert(file:read(4) == 'MThd', 'Invalid MIDI file header')
-    assert(
-      midi_io.readUInt32be(file) == 0x00000006,
-      'Invalid MIDI header length')
+    local header_length = midi_io.readUInt32be(file)
+    assert(header_length >= 6, 'Invalid MIDI header length')
     midi_file.format = midi_io.readUInt16be(file)
     local tracks_count = midi_io.readUInt16be(file)
     local ticks_raw = midi_io.readUInt16be(file)
@@ -287,8 +289,22 @@ MidiFile = class 'MidiFile' {
     else
       midi_file.ticks = ticks_raw
     end
-    for i=1, tracks_count do
-      table.insert(midi_file.tracks, midi_track.Track.read(file))
+    -- Later revisions of the format may extend the header.
+    midi_io.readBytes(file, header_length - 6)
+
+    while #midi_file.tracks < tracks_count do
+      local chunk_type = file:read(4)
+      if not chunk_type or #chunk_type ~= 4 then
+        error(compat.format(
+          'Unexpected end of MIDI data (expected %d tracks, found %d)',
+          tracks_count, #midi_file.tracks))
+      end
+      if chunk_type == 'MTrk' then
+        table.insert(midi_file.tracks, midi_track.Track._read_body(file))
+      else
+        -- Chunks of an unknown type are to be ignored.
+        midi_io.readBytes(file, midi_io.readUInt32be(file))
+      end
     end
     return midi_file
   end,
@@ -310,6 +326,15 @@ MidiFile = class 'MidiFile' {
     else
       return MidiFile._read_file(file_or_filename)
     end
+  end,
+
+  --- Read a MidiFile from a string holding the contents of a MIDI file.
+  -- The counterpart of `__tobytes`.
+  -- @param bytes string Binary MIDI file data
+  -- @return MidiFile Parsed MIDI file
+  -- @raise error if the data is invalid
+  from_bytes = function(bytes)
+    return MidiFile._read_file(midi_io.string_reader(bytes))
   end,
 
   --- Internal function to write a MidiFile to an open file handle.
@@ -338,6 +363,8 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Write a MidiFile to a filename or file handle.
+  -- The contents are produced before the file is opened, so a file that
+  -- cannot be serialized leaves an existing one untouched.
   -- @function MidiFile:write
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
@@ -349,12 +376,13 @@ MidiFile = class 'MidiFile' {
   -- song:write(f)
   -- f:close()
   write = function(self, file_or_filename)
+    local bytes = self:__tobytes()
     if type(file_or_filename) == 'string' then
       with(assert(io.open(file_or_filename, 'wb')), function(file)
-        self:_write_file(file)
+        assert(file:write(bytes))
       end)
     else
-      self:_write_file(file_or_filename)
+      file_or_filename:write(bytes)
     end
   end,
 

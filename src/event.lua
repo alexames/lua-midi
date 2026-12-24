@@ -16,12 +16,15 @@
 --     * ProgramChangeEvent - Program change (0xC0)
 --     * ChannelPressureChangeEvent - Channel aftertouch (0xD0)
 --     * PitchWheelChangeEvent - Pitch bend (0xE0)
---     * MetaEvent - Meta events (0xFF)
---       * SetTempoEvent, TimeSignatureEvent, KeySignatureEvent, etc.
+--   * MetaEvent - Meta events (0xFF)
+--     * TextMetaEvent - TextEvent, LyricEvent, MarkerEvent, etc.
+--     * SetTempoEvent, TimeSignatureEvent, KeySignatureEvent, etc.
 --   * SystemExclusiveEvent - SysEx messages (0xF0)
+--   * EscapeEvent - SysEx continuations and arbitrary bytes (0xF7)
+--   * System common messages (0xF1-0xF6)
 --   * System real-time messages (0xF8-0xFF)
 --
--- @module midi.event
+-- @module lua-midi.event
 -- @copyright 2024 Alexander Ames
 -- @license MIT
 -- @usage
@@ -55,6 +58,61 @@ local function _ilog2(n)
   local p = 0
   while n > 1 do n = rshift(n, 1); p = p + 1 end
   return p
+end
+
+--- Copy event data into a fresh array of bytes.
+-- @param data table|string|nil Array of bytes, or a string of them
+-- @return table Array of byte values, empty for nil
+-- @local
+local function _copy_bytes(data)
+  local bytes = {}
+  if data == nil then return bytes end
+  if type(data) == 'string' then
+    for i = 1, #data do bytes[i] = string.byte(data, i) end
+    return bytes
+  end
+  assert(type(data) == 'table', 'Event data must be a table or a string')
+  for i = 1, #data do
+    validation.assert_8bit(data[i], 'Data byte')
+    bytes[i] = data[i]
+  end
+  return bytes
+end
+
+--- Compare two arrays of bytes.
+-- @local
+local function _bytes_equal(a, b)
+  if #a ~= #b then return false end
+  for i = 1, #a do
+    if a[i] ~= b[i] then return false end
+  end
+  return true
+end
+
+--- Reduce an enum member, such as an instrument, to its number.
+-- Any other value is returned unchanged for validation to judge.
+-- @local
+local function _enum_value(value)
+  if type(value) == 'table' then
+    local to_integer = llx.getmetafield(value, '__tointeger')
+    if to_integer then return to_integer(value) end
+  end
+  return value
+end
+
+--- Write a system message wrapped in an escape (0xF7) event.
+-- System messages are not events in a MIDI file, so their bytes have to
+-- be carried by an escape, which cancels running status.
+-- @local
+local function _write_escaped(file, time_delta, context, ...)
+  local bytes = {...}
+  midi_io.writeVLQ(file, time_delta)
+  midi_io.writeUInt8be(file, 0xF7)
+  midi_io.writeVLQ(file, #bytes)
+  for _, byte in ipairs(bytes) do
+    midi_io.writeUInt8be(file, byte)
+  end
+  if context then context.previous_command_byte = 0 end
 end
 
 --- TimedEvent: Base class for all MIDI events with a time delta.
@@ -203,6 +261,8 @@ Event = class 'Event' {
   -- @param file file Binary output file handle
   -- @param context table Context with previous_command_byte for running status
   write = function(self, file, context)
+    -- Fields may have been assigned since the constructor checked them.
+    validation.assert_channel(self.channel)
     TimedEvent._write_event_time(file, self.time_delta)
     local command_byte = bor(self.command, self.channel)
 
@@ -216,6 +276,7 @@ Event = class 'Event' {
         local byte = assert(
           self[field],
           compat.format('No field %s on Event', field))
+        validation.assert_7bit(byte, field)
         midi_io.writeUInt8be(file, byte)
       end
     end
@@ -291,6 +352,7 @@ NoteEndEvent = class 'NoteEndEvent' : extends(Event) {
   -- @param note_number number MIDI note number (0-127)
   -- @param velocity number Release velocity (0-127)
   __init = function(self, time_delta, channel, note_number, velocity)
+    note_number = _enum_value(note_number)
     validation.assert_channel(channel)
     validation.assert_note(note_number)
     validation.assert_velocity(velocity)
@@ -317,6 +379,7 @@ NoteBeginEvent = class 'NoteBeginEvent' : extends(Event) {
   -- @param note_number number MIDI note number (0-127)
   -- @param velocity number Attack velocity (0-127)
   __init = function(self, time_delta, channel, note_number, velocity)
+    note_number = _enum_value(note_number)
     validation.assert_channel(channel)
     validation.assert_note(note_number)
     validation.assert_velocity(velocity)
@@ -344,6 +407,7 @@ PolyphonicKeyPressureEvent =
   -- @param note_number number MIDI note number (0-127)
   -- @param pressure number Pressure value (0-127)
   __init = function(self, time_delta, channel, note_number, pressure)
+    note_number = _enum_value(note_number)
     validation.assert_channel(channel)
     validation.assert_note(note_number)
     validation.assert_7bit(pressure, 'Pressure')
@@ -392,8 +456,10 @@ ProgramChangeEvent = class 'ProgramChangeEvent' : extends(Event) {
   -- @function ProgramChangeEvent:__init
   -- @param time_delta number Delta time in ticks
   -- @param channel number MIDI channel (0-15)
-  -- @param new_program_number number Program/patch number (0-127)
+  -- @param new_program_number number|table Program/patch number (0-127),
+  --   or a member of the instrument enum
   __init = function(self, time_delta, channel, new_program_number)
+    new_program_number = _enum_value(new_program_number)
     validation.assert_channel(channel)
     validation.assert_program(new_program_number)
     self.Event.__init(self, time_delta, channel)
@@ -463,18 +529,25 @@ PitchWheelChangeEvent = class 'PitchWheelChangeEvent' : extends(Event) {
 }
 
 --- System Exclusive (SysEx) event (0xF0).
--- Manufacturer-specific data messages.
+-- Manufacturer-specific data messages. A long message may be split over
+-- several events: a SystemExclusiveEvent that is not terminated, followed
+-- by EscapeEvents holding the rest, the last of them ending in 0xF7.
 -- @type SystemExclusiveEvent
 -- @field time_delta number Delta time in ticks
 -- @field data table Array of data bytes
+-- @field is_terminated boolean Whether the event ends the message (0xF7)
 SystemExclusiveEvent = class 'SystemExclusiveEvent' : extends(TimedEvent) {
   --- Create a new SystemExclusiveEvent.
   -- @function SystemExclusiveEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data table Array of data bytes (excluding 0xF0 and 0xF7)
-  __init = function(self, time_delta, data)
+  -- @param data table|string Data bytes (excluding 0xF0, the length and
+  --   the final 0xF7)
+  -- @param is_terminated boolean False if the message continues in a
+  --   later EscapeEvent (default true)
+  __init = function(self, time_delta, data, is_terminated)
     TimedEvent.__init(self, time_delta)
-    self.data = data and {compat.unpack(data)} or {}
+    self.data = _copy_bytes(data)
+    self.is_terminated = is_terminated ~= false
   end,
 
   --- Read a SysEx event from file.
@@ -482,15 +555,10 @@ SystemExclusiveEvent = class 'SystemExclusiveEvent' : extends(TimedEvent) {
   -- @param time_delta number Delta time already read
   -- @return SystemExclusiveEvent The parsed event
   read = function(file, time_delta)
-    local data = {}
-    local byte = midi_io.readUInt8be(file)
-    while byte ~= 0xF7 do
-      table.insert(data, byte)
-      assert(#data <= 1048576,
-        'SysEx message exceeds 1MB safety limit')
-      byte = midi_io.readUInt8be(file)
-    end
-    return SystemExclusiveEvent(time_delta, data)
+    local data = _copy_bytes(midi_io.readBytes(file, midi_io.readVLQ(file)))
+    local is_terminated = data[#data] == 0xF7
+    if is_terminated then data[#data] = nil end
+    return SystemExclusiveEvent(time_delta, data, is_terminated)
   end,
 
   --- Write a SysEx event to file.
@@ -501,31 +569,94 @@ SystemExclusiveEvent = class 'SystemExclusiveEvent' : extends(TimedEvent) {
   write = function(self, file, context)
     TimedEvent._write_event_time(file, self.time_delta)
     midi_io.writeUInt8be(file, 0xF0)
+    midi_io.writeVLQ(file, #self.data + (self.is_terminated and 1 or 0))
     for _, byte in ipairs(self.data) do
       midi_io.writeUInt8be(file, byte)
     end
-    midi_io.writeUInt8be(file, 0xF7)
+    if self.is_terminated then midi_io.writeUInt8be(file, 0xF7) end
     if context then context.previous_command_byte = 0 end
   end,
 
   __eq = function(self, other)
-    if self.class ~= other.class then return false end
-    if self.time_delta ~= other.time_delta then return false end
-    if #self.data ~= #other.data then return false end
-    for i = 1, #self.data do
-      if self.data[i] ~= other.data[i] then return false end
-    end
-    return true
+    return self.class == other.class
+       and self.time_delta == other.time_delta
+       and self.is_terminated == other.is_terminated
+       and _bytes_equal(self.data, other.data)
   end,
 
   clone = function(self)
-    return SystemExclusiveEvent(self.time_delta, self.data)
+    return SystemExclusiveEvent(
+      self.time_delta, self.data, self.is_terminated)
   end,
 
   __tostring = function(self)
     return compat.format(
       'SystemExclusiveEvent(%d, %d bytes)',
       self.time_delta, #self.data)
+  end,
+}
+
+--- Escape event (0xF7).
+-- Carries bytes to transmit exactly as given: the continuation of a split
+-- SysEx message, or anything else a MIDI file cannot hold directly.
+-- @type EscapeEvent
+-- @field time_delta number Delta time in ticks
+-- @field data table Array of data bytes, including any final 0xF7
+EscapeEvent = class 'EscapeEvent' : extends(TimedEvent) {
+  --- Create a new EscapeEvent.
+  -- @function EscapeEvent:__init
+  -- @param time_delta number Delta time in ticks
+  -- @param data table|string Bytes to transmit
+  __init = function(self, time_delta, data)
+    TimedEvent.__init(self, time_delta)
+    self.data = _copy_bytes(data)
+  end,
+
+  --- Read an escape event from file.
+  -- An escape holding exactly one system message is returned as the event
+  -- for that message, such as a TimingClockEvent.
+  -- @param file file Binary input file handle
+  -- @param time_delta number Delta time already read
+  -- @return TimedEvent The parsed event
+  read = function(file, time_delta)
+    local bytes = midi_io.readBytes(file, midi_io.readVLQ(file))
+    local data = _copy_bytes(bytes)
+    local message = Event.escaped_types[data[1]]
+    if message and #data == message.length
+        and (data[2] or 0) < 0x80 and (data[3] or 0) < 0x80 then
+      return message.type.read(
+        midi_io.string_reader(string.sub(bytes, 2)), time_delta)
+    end
+    return EscapeEvent(time_delta, data)
+  end,
+
+  --- Write the escape event to file, cancelling running status.
+  -- @function EscapeEvent:write
+  -- @param file file Binary output file handle
+  -- @param context table Write context for running status
+  write = function(self, file, context)
+    TimedEvent._write_event_time(file, self.time_delta)
+    midi_io.writeUInt8be(file, 0xF7)
+    midi_io.writeVLQ(file, #self.data)
+    for _, byte in ipairs(self.data) do
+      midi_io.writeUInt8be(file, byte)
+    end
+    if context then context.previous_command_byte = 0 end
+  end,
+
+  __eq = function(self, other)
+    return self.class == other.class
+       and self.time_delta == other.time_delta
+       and _bytes_equal(self.data, other.data)
+  end,
+
+  clone = function(self)
+    return EscapeEvent(self.time_delta, self.data)
+  end,
+
+  __tostring = function(self)
+    return compat.format(
+      'EscapeEvent(%d, %d bytes)', self.time_delta, #self.data)
   end,
 }
 
@@ -556,12 +687,9 @@ MIDITimeCodeQuarterFrameEvent =
   end,
 
   write = function(self, file, context)
-    TimedEvent._write_event_time(file, self.time_delta)
-    midi_io.writeUInt8be(file, 0xF1)
     local data = bor(lshift(band(self.message_type, 0x07), 4),
                      band(self.values, 0x0F))
-    midi_io.writeUInt8be(file, data)
-    if context then context.previous_command_byte = 0 end
+    _write_escaped(file, self.time_delta, context, 0xF1, data)
   end,
 
   __tostring = function(self)
@@ -594,10 +722,9 @@ SongPositionPointerEvent =
   end,
 
   write = function(self, file, context)
-    TimedEvent._write_event_time(file, self.time_delta)
-    midi_io.writeUInt8be(file, 0xF2)
-    midi_io.writeUInt14le(file, self.position)
-    if context then context.previous_command_byte = 0 end
+    validation.assert_14bit(self.position, 'Song position')
+    _write_escaped(file, self.time_delta, context, 0xF2,
+      band(self.position, 0x7F), rshift(self.position, 7))
   end,
 
   __tostring = function(self)
@@ -627,10 +754,8 @@ SongSelectEvent = class 'SongSelectEvent' : extends(TimedEvent) {
   end,
 
   write = function(self, file, context)
-    TimedEvent._write_event_time(file, self.time_delta)
-    midi_io.writeUInt8be(file, 0xF3)
-    midi_io.writeUInt8be(file, self.song_number)
-    if context then context.previous_command_byte = 0 end
+    validation.assert_7bit(self.song_number, 'Song number')
+    _write_escaped(file, self.time_delta, context, 0xF3, self.song_number)
   end,
 
   __tostring = function(self)
@@ -644,13 +769,9 @@ SongSelectEvent = class 'SongSelectEvent' : extends(TimedEvent) {
 -- These events consist only of a status byte and a time delta.
 -- @param name string Class name
 -- @param status_byte number MIDI status byte for this event
--- @param cancels_running_status boolean Whether this event
---   cancels running status per the MIDI spec (true for
---   system common messages, false for system real-time)
 -- @return table The new event class
 -- @local
-local function _simple_system_event(
-    name, status_byte, cancels_running_status)
+local function _simple_system_event(name, status_byte)
   local EventClass
   EventClass = class(name) : extends(TimedEvent) {
     __init = function(self, time_delta)
@@ -662,11 +783,7 @@ local function _simple_system_event(
     end,
 
     write = function(self, file, context)
-      TimedEvent._write_event_time(file, self.time_delta)
-      midi_io.writeUInt8be(file, status_byte)
-      if cancels_running_status and context then
-        context.previous_command_byte = 0
-      end
+      _write_escaped(file, self.time_delta, context, status_byte)
     end,
 
     __tostring = function(self)
@@ -680,7 +797,7 @@ end
 -- Requests that analog synthesizers tune their oscillators.
 -- @type TuneRequestEvent
 -- @field time_delta number Delta time in ticks
-TuneRequestEvent = _simple_system_event('TuneRequestEvent', 0xF6, true)
+TuneRequestEvent = _simple_system_event('TuneRequestEvent', 0xF6)
 
 --- Timing Clock event (0xF8).
 -- Sent 24 times per quarter note for synchronization.
@@ -712,9 +829,10 @@ StopEvent = _simple_system_event('StopEvent', 0xFC)
 -- @field time_delta number Delta time in ticks
 ActiveSensingEvent = _simple_system_event('ActiveSensingEvent', 0xFE)
 
---- System Reset event (0xFF as real-time, not in files).
+--- System Reset event (0xFF as real-time).
 -- Resets all devices to power-on state.
--- Note: In MIDI files, 0xFF indicates a meta event, not system reset.
+-- Note: a bare 0xFF in a MIDI file starts a meta event, so a system reset
+-- is only recognized inside an escape (0xF7) event.
 -- @type SystemResetEvent
 -- @field time_delta number Delta time in ticks
 SystemResetEvent = _simple_system_event('SystemResetEvent', 0xFF)
@@ -730,10 +848,16 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
   --- Create a new MetaEvent.
   -- @function MetaEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data table Event data bytes
-  __init = function(self, time_delta, data)
+  -- @param data table|string Event data bytes (default none)
+  -- @param meta_command number Meta event type identifier, needed only
+  --   for types that have no class of their own
+  __init = function(self, time_delta, data, meta_command)
     TimedEvent.__init(self, time_delta)
-    self.data = {compat.unpack(data)}
+    self.data = _copy_bytes(data)
+    if meta_command then
+      validation.assert_7bit(meta_command, 'Meta command')
+      self.meta_command = meta_command
+    end
   end,
 
   --- Get the data bytes for this meta event.
@@ -753,26 +877,21 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
     local meta_command = midi_io.readUInt8be(file)
     -- Meta event data length is a variable-length quantity per the MIDI spec
     local length = TimedEvent._read_event_time(file)
-    local data = {}
-    for i = 1, length do
-      table.insert(data, midi_io.readUInt8be(file))
-    end
+    local data = _copy_bytes(midi_io.readBytes(file, length))
     local meta_event = MetaEvent.types[meta_command]
     if meta_event then
       return meta_event(time_delta, data)
     else
-      local event = MetaEvent(time_delta, data)
-      event.meta_command = meta_command
-      return event
+      return MetaEvent(time_delta, data, meta_command)
     end
   end,
 
   --- Write the meta event to file.
   -- @function MetaEvent:write
   -- @param file file Binary output file handle
-  -- @param context table Write context (unused, accepted
-  --   for interface consistency)
+  -- @param context table Write context; meta events cancel running status
   write = function(self, file, context)
+    assert(self.meta_command, 'Meta event has no meta_command')
     TimedEvent._write_event_time(file, self.time_delta)
     midi_io.writeUInt8be(file, 0xFF)
     midi_io.writeUInt8be(file, self.meta_command)
@@ -782,23 +901,20 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
     for i=1, #data do
       midi_io.writeUInt8be(file, data[i])
     end
+    if context then context.previous_command_byte = 0 end
   end,
 
   __eq = function(self, other)
     if self.class ~= other.class then return false end
     if self.time_delta ~= other.time_delta then return false end
     if self.meta_command ~= other.meta_command then return false end
-    local self_data = self:_get_data()
-    local other_data = other:_get_data()
-    if #self_data ~= #other_data then return false end
-    for i = 1, #self_data do
-      if self_data[i] ~= other_data[i] then return false end
-    end
-    return true
+    return _bytes_equal(self:_get_data(), other:_get_data())
   end,
 
   clone = function(self)
-    return self.class(self.time_delta, self:_get_data())
+    local copy = self.class(self.time_delta, self:_get_data())
+    copy.meta_command = self.meta_command
+    return copy
   end,
 
   __tostring = function(self)
@@ -816,31 +932,74 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
   command = 0xFF,
 }
 
+--- Base class of the meta events that hold text.
+-- The text can be given to the constructor as a string. MIDI files do not
+-- record a character encoding, so it is treated as plain bytes.
+-- @type TextMetaEvent
+TextMetaEvent = class 'TextMetaEvent' : extends(MetaEvent) {
+  --- Get the text of the event.
+  -- @return string The text
+  get_text = function(self)
+    local characters = {}
+    for i, byte in ipairs(self.data) do
+      characters[i] = string.char(byte)
+    end
+    return table.concat(characters)
+  end,
+
+  --- Set the text of the event.
+  -- @function TextMetaEvent:set_text
+  -- @param text string The text
+  set_text = function(self, text)
+    assert(type(text) == 'string', 'Text must be a string')
+    self.data = _copy_bytes(text)
+  end,
+}
+
 --- Sequence Number meta event (0x00).
 -- Optional event at the beginning of a track.
 -- @type SetSequenceNumberEvent
 SetSequenceNumberEvent = class 'SetSequenceNumberEvent' : extends(MetaEvent) {
   meta_command = 0x00,
+
+  --- Create a new SetSequenceNumberEvent.
+  -- @function SetSequenceNumberEvent:__init
+  -- @param time_delta number Delta time in ticks
+  -- @param data number|table Sequence number (0-65535), or raw data bytes
+  __init = function(self, time_delta, data)
+    if type(data) == 'number' then
+      validation.assert_16bit(data, 'Sequence number')
+      data = { rshift(data, 8), band(data, 0xFF) }
+    end
+    self.MetaEvent.__init(self, time_delta, data)
+  end,
+
+  --- Get the sequence number.
+  -- @return number|nil Sequence number, or nil if the event holds none
+  get_sequence_number = function(self)
+    if #self.data < 2 then return nil end
+    return bor(lshift(self.data[1], 8), self.data[2])
+  end,
 }
 
 --- Text meta event (0x01).
 -- General-purpose text annotation.
 -- @type TextEvent
-TextEvent = class 'TextEvent' : extends(MetaEvent) {
+TextEvent = class 'TextEvent' : extends(TextMetaEvent) {
   meta_command = 0x01,
 }
 
 --- Copyright meta event (0x02).
 -- Copyright notice for the MIDI file.
 -- @type CopyrightEvent
-CopyrightEvent = class 'CopyrightEvent' : extends(MetaEvent) {
+CopyrightEvent = class 'CopyrightEvent' : extends(TextMetaEvent) {
   meta_command = 0x02,
 }
 
 --- Sequence/Track Name meta event (0x03).
 -- Name of the sequence or track.
 -- @type SequenceNameEvent
-SequenceNameEvent = class 'SequenceNameEvent' : extends(MetaEvent) {
+SequenceNameEvent = class 'SequenceNameEvent' : extends(TextMetaEvent) {
   meta_command = 0x03,
 }
 
@@ -848,42 +1007,42 @@ SequenceNameEvent = class 'SequenceNameEvent' : extends(MetaEvent) {
 -- Name of the instrument used in the track.
 -- @type TrackInstrumentNameEvent
 TrackInstrumentNameEvent =
-  class 'TrackInstrumentNameEvent' : extends(MetaEvent) {
+  class 'TrackInstrumentNameEvent' : extends(TextMetaEvent) {
   meta_command = 0x04,
 }
 
 --- Lyric meta event (0x05).
 -- Lyrics/text to be sung at this time.
 -- @type LyricEvent
-LyricEvent = class 'LyricEvent' : extends(MetaEvent) {
+LyricEvent = class 'LyricEvent' : extends(TextMetaEvent) {
   meta_command = 0x05,
 }
 
 --- Marker meta event (0x06).
 -- Marks a significant point in the sequence.
 -- @type MarkerEvent
-MarkerEvent = class 'MarkerEvent' : extends(MetaEvent) {
+MarkerEvent = class 'MarkerEvent' : extends(TextMetaEvent) {
   meta_command = 0x06,
 }
 
 --- Cue Point meta event (0x07).
 -- Describes an event happening at this point in a video/film.
 -- @type CueEvent
-CueEvent = class 'CueEvent' : extends(MetaEvent) {
+CueEvent = class 'CueEvent' : extends(TextMetaEvent) {
   meta_command = 0x07,
 }
 
 --- Program Name meta event (0x08).
 -- Name of the program/patch used.
 -- @type ProgramNameEvent
-ProgramNameEvent = class 'ProgramNameEvent' : extends(MetaEvent) {
+ProgramNameEvent = class 'ProgramNameEvent' : extends(TextMetaEvent) {
   meta_command = 0x08,
 }
 
 --- Device Name meta event (0x09).
 -- Name of the MIDI device.
 -- @type DeviceNameEvent
-DeviceNameEvent = class 'DeviceNameEvent' : extends(MetaEvent) {
+DeviceNameEvent = class 'DeviceNameEvent' : extends(TextMetaEvent) {
   meta_command = 0x09,
 }
 
@@ -892,6 +1051,24 @@ DeviceNameEvent = class 'DeviceNameEvent' : extends(MetaEvent) {
 -- @type PrefixAssignmentEvent
 PrefixAssignmentEvent = class 'PrefixAssignmentEvent' : extends(MetaEvent) {
   meta_command = 0x20,
+
+  --- Create a new PrefixAssignmentEvent.
+  -- @function PrefixAssignmentEvent:__init
+  -- @param time_delta number Delta time in ticks
+  -- @param data number|table Channel (0-15), or raw data bytes
+  __init = function(self, time_delta, data)
+    if type(data) == 'number' then
+      validation.assert_channel(data)
+      data = { data }
+    end
+    self.MetaEvent.__init(self, time_delta, data)
+  end,
+
+  --- Get the channel.
+  -- @return number|nil Channel, or nil if the event holds none
+  get_channel = function(self)
+    return self.data[1]
+  end,
 }
 
 --- MIDI Port meta event (0x21).
@@ -899,6 +1076,24 @@ PrefixAssignmentEvent = class 'PrefixAssignmentEvent' : extends(MetaEvent) {
 -- @type PortChannelPrefixEvent
 PortChannelPrefixEvent = class 'PortChannelPrefixEvent' : extends(MetaEvent) {
   meta_command = 0x21,
+
+  --- Create a new PortChannelPrefixEvent.
+  -- @function PortChannelPrefixEvent:__init
+  -- @param time_delta number Delta time in ticks
+  -- @param data number|table Port (0-127), or raw data bytes
+  __init = function(self, time_delta, data)
+    if type(data) == 'number' then
+      validation.assert_7bit(data, 'Port')
+      data = { data }
+    end
+    self.MetaEvent.__init(self, time_delta, data)
+  end,
+
+  --- Get the port.
+  -- @return number|nil Port, or nil if the event holds none
+  get_port = function(self)
+    return self.data[1]
+  end,
 }
 
 --- End of Track meta event (0x2F).
@@ -918,8 +1113,14 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
   -- Parses raw data bytes into the canonical `tempo` field.
   -- @function SetTempoEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data table Raw data bytes (3 bytes for tempo)
+  -- @param data number|table Tempo in microseconds per quarter note, or
+  --   raw data bytes (3 bytes; default 120 BPM)
   __init = function(self, time_delta, data)
+    if type(data) == 'number' then
+      TimedEvent.__init(self, time_delta)
+      self:set_tempo(data)
+      return
+    end
     self.MetaEvent.__init(self, time_delta, data)
     if #self.data == 3 then
       self.tempo = bor(lshift(self.data[1], 16),
@@ -968,12 +1169,12 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
 
   --- Set tempo in beats per minute.
   -- The BPM is converted to integer microseconds per quarter note, which
-  -- may introduce rounding for non-divisor BPM values.
+  -- rounds to the nearest representable tempo.
   -- @function SetTempoEvent:set_bpm
   -- @param bpm number Beats per minute
   set_bpm = function(self, bpm)
     assert(type(bpm) == 'number' and bpm > 0, 'BPM must be a positive number')
-    self:set_tempo(math.floor(60000000 / bpm))
+    self:set_tempo(math.floor(60000000 / bpm + 0.5))
   end,
 
   __tostring = function(self)
@@ -982,6 +1183,9 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
       self.time_delta, self.tempo)
   end,
 }
+
+-- Frame rates by the code in bits 5-6 of the SMPTE offset hours byte
+local _smpte_offset_rates = { [0] = 24, [1] = 25, [2] = 29.97, [3] = 30 }
 
 --- SMPTE Offset meta event (0x54).
 -- Specifies the SMPTE time at which the track should start.
@@ -993,17 +1197,31 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
   -- Parses raw data bytes into canonical named fields.
   -- @function SMPTEOffsetEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data table Raw data bytes (5 bytes for SMPTE offset)
+  -- @param data table Table with hours, minutes, seconds, frames,
+  --   fractional_frames (each default 0) and frame_rate (default 24), or
+  --   raw data bytes (5 bytes for SMPTE offset)
   __init = function(self, time_delta, data)
+    if type(data) == 'table' and (data.hours or data.minutes
+        or data.seconds or data.frames or data.fractional_frames
+        or data.frame_rate) then
+      TimedEvent.__init(self, time_delta)
+      self:set_offset(
+        data.hours or 0, data.minutes or 0, data.seconds or 0,
+        data.frames or 0, data.fractional_frames, data.frame_rate or 24)
+      return
+    end
     self.MetaEvent.__init(self, time_delta, data)
     if #self.data == 5 then
-      self.hours = self.data[1]
+      -- The hours byte is 0rrhhhhh: frame rate code, then hours
+      self.hours = band(self.data[1], 0x1F)
+      self.frame_rate = _smpte_offset_rates[rshift(self.data[1], 5)]
       self.minutes = self.data[2]
       self.seconds = self.data[3]
       self.frames = self.data[4]
       self.fractional_frames = self.data[5]
     elseif #self.data == 0 then
       self.hours = 0
+      self.frame_rate = 24
       self.minutes = 0
       self.seconds = 0
       self.frames = 0
@@ -1013,6 +1231,7 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
         'SMPTEOffsetEvent expects 0 or 5 data bytes, got %d',
         #self.data), 2)
     end
+    validation.assert_smpte_frame_rate(self.frame_rate)
     validation.assert_smpte_hours(self.hours)
     validation.assert_smpte_minutes(self.minutes)
     validation.assert_smpte_seconds(self.seconds)
@@ -1023,14 +1242,19 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
   end,
 
   _get_data = function(self)
+    local rate_code = 0
+    for code, rate in pairs(_smpte_offset_rates) do
+      if rate == self.frame_rate then rate_code = code end
+    end
     return {
-      self.hours, self.minutes, self.seconds,
+      bor(lshift(rate_code, 5), self.hours), self.minutes, self.seconds,
       self.frames, self.fractional_frames,
     }
   end,
 
   --- Get SMPTE offset components.
-  -- @return table Table with hours, minutes, seconds, frames, fractional_frames
+  -- @return table Table with hours, minutes, seconds, frames,
+  --   fractional_frames, frame_rate
   get_offset = function(self)
     return {
       hours = self.hours,
@@ -1038,6 +1262,7 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
       seconds = self.seconds,
       frames = self.frames,
       fractional_frames = self.fractional_frames,
+      frame_rate = self.frame_rate,
     }
   end,
 
@@ -1048,15 +1273,20 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
   -- @param seconds number Seconds (0-59)
   -- @param frames number Frames (0-29)
   -- @param fractional_frames number Sub-frames (default 0)
+  -- @param frame_rate number Frame rate: 24, 25, 29.97 or 30 (default
+  --   unchanged)
   set_offset = function(
       self, hours, minutes, seconds,
-      frames, fractional_frames)
+      frames, fractional_frames, frame_rate)
+    frame_rate = frame_rate or self.frame_rate
+    validation.assert_smpte_frame_rate(frame_rate)
     validation.assert_smpte_hours(hours)
     validation.assert_smpte_minutes(minutes)
     validation.assert_smpte_seconds(seconds)
     validation.assert_smpte_frames(frames)
     fractional_frames = fractional_frames or 0
     validation.assert_smpte_fractional_frames(fractional_frames)
+    self.frame_rate = frame_rate
     self.hours = hours
     self.minutes = minutes
     self.seconds = seconds
@@ -1083,8 +1313,19 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
   -- Parses raw data bytes into canonical named fields.
   -- @function TimeSignatureEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data table Raw data bytes (4 bytes for time signature)
+  -- @param data table Table with numerator, denominator (each default
+  --   4), clocks_per_metronome_click and thirty_seconds_per_quarter, or
+  --   raw data bytes (4 bytes for time signature)
   __init = function(self, time_delta, data)
+    if type(data) == 'table' and (data.numerator or data.denominator
+        or data.clocks_per_metronome_click
+        or data.thirty_seconds_per_quarter) then
+      TimedEvent.__init(self, time_delta)
+      self:set_time_signature(
+        data.numerator or 4, data.denominator or 4,
+        data.clocks_per_metronome_click, data.thirty_seconds_per_quarter)
+      return
+    end
     self.MetaEvent.__init(self, time_delta, data)
     if #self.data == 4 then
       self.numerator = self.data[1]
@@ -1101,12 +1342,12 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
         'TimeSignatureEvent expects 0 or 4 data bytes, got %d',
         #self.data), 2)
     end
-    validation.assert_7bit(self.numerator, 'Numerator')
+    validation.assert_8bit(self.numerator, 'Numerator')
     validation.assert_denominator(self.denominator)
-    validation.assert_7bit(
+    validation.assert_8bit(
       self.clocks_per_metronome_click,
       'Clocks per metronome click')
-    validation.assert_7bit(
+    validation.assert_8bit(
       self.thirty_seconds_per_quarter,
       'Thirty-seconds per quarter')
     self.data = nil  -- canonical fields are the sole source of truth
@@ -1145,12 +1386,12 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
   set_time_signature = function(
       self, numerator, denominator,
       clocks_per_click, thirty_seconds_per_quarter)
-    validation.assert_7bit(numerator, 'Numerator')
+    validation.assert_8bit(numerator, 'Numerator')
     validation.assert_denominator(denominator)
     clocks_per_click = clocks_per_click or 24
     thirty_seconds_per_quarter = thirty_seconds_per_quarter or 8
-    validation.assert_7bit(clocks_per_click, 'Clocks per metronome click')
-    validation.assert_7bit(
+    validation.assert_8bit(clocks_per_click, 'Clocks per metronome click')
+    validation.assert_8bit(
       thirty_seconds_per_quarter,
       'Thirty-seconds per quarter')
     self.numerator = numerator
@@ -1177,8 +1418,15 @@ KeySignatureEvent = class 'KeySignatureEvent' : extends(MetaEvent) {
   -- Parses raw data bytes into canonical named fields.
   -- @function KeySignatureEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data table Raw data bytes (2 bytes for key signature)
+  -- @param data table Table with sharps_flats (default 0) and is_minor
+  --   (default false), or raw data bytes (2 bytes for key signature)
   __init = function(self, time_delta, data)
+    if type(data) == 'table'
+        and (data.sharps_flats or data.is_minor ~= nil) then
+      TimedEvent.__init(self, time_delta)
+      self:set_key_signature(data.sharps_flats or 0, data.is_minor or false)
+      return
+    end
     self.MetaEvent.__init(self, time_delta, data)
     if #self.data == 2 then
       local sf = self.data[1]
@@ -1287,12 +1535,10 @@ for _, v in ipairs(meta_event_type_list) do
   meta_event_types[v.meta_command] = v
 end
 
--- Register System Common and System Real-Time messages
--- NOTE: 0xFF is intentionally NOT registered here.
--- In MIDI files, 0xFF indicates
--- a meta event, not a system reset. System reset (0xFF)
--- only exists in real-time
--- MIDI streams. Meta events are handled via Event.types[0xF0] -> MetaEvent.
+-- Register System Common and System Real-Time messages.
+-- Files should only hold these inside an escape (0xF7) event, but bare ones
+-- are accepted when reading. A bare 0xFF is not among them: in a MIDI file
+-- it starts a meta event, which Event.read handles itself.
 local system_event_types = {}
 Event.system_types = system_event_types
 system_event_types[0xF0] = SystemExclusiveEvent
@@ -1305,8 +1551,22 @@ system_event_types[0xFA] = StartEvent
 system_event_types[0xFB] = ContinueEvent
 system_event_types[0xFC] = StopEvent
 system_event_types[0xFE] = ActiveSensingEvent
--- system_event_types[0xFF] is NOT set
--- 0xFF in MIDI files is a meta event prefix
+system_event_types[0xF7] = EscapeEvent
+
+-- System messages recognized inside an escape event, with their length in
+-- bytes including the status byte.
+Event.escaped_types = {
+  [0xF1] = { type = MIDITimeCodeQuarterFrameEvent, length = 2 },
+  [0xF2] = { type = SongPositionPointerEvent, length = 3 },
+  [0xF3] = { type = SongSelectEvent, length = 2 },
+  [0xF6] = { type = TuneRequestEvent, length = 1 },
+  [0xF8] = { type = TimingClockEvent, length = 1 },
+  [0xFA] = { type = StartEvent, length = 1 },
+  [0xFB] = { type = ContinueEvent, length = 1 },
+  [0xFC] = { type = StopEvent, length = 1 },
+  [0xFE] = { type = ActiveSensingEvent, length = 1 },
+  [0xFF] = { type = SystemResetEvent, length = 1 },
+}
 
 return _M
 

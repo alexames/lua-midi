@@ -2,7 +2,7 @@
 -- Defines the General MIDI (GM) instrument program numbers as an enumeration.
 -- These correspond to the standard 128 GM program numbers (0-127).
 --
--- @module midi.instrument
+-- @module lua-midi.instrument
 -- @copyright 2024 Alexander Ames
 -- @license MIT
 -- @usage
