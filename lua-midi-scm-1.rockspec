@@ -25,7 +25,7 @@ Supports all standard MIDI events, tracks, instruments, and file formats.
 
 dependencies = {
    "lua >= 5.1, < 5.6",
-   "llx >= 3.1.1",
+   "llx >= 4.0.0",
 }
 
 test = {
