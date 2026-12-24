@@ -43,6 +43,7 @@ build = {
       ["lua-midi.io"] = "src/io.lua",
       ["lua-midi.percussion"] = "src/percussion.lua",
       ["lua-midi.midi_file"] = "src/midi_file.lua",
+      ["lua-midi.tempo_map"] = "src/tempo_map.lua",
       ["lua-midi.track"] = "src/track.lua",
       ["lua-midi.validation"] = "src/validation.lua",
    },

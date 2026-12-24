@@ -5,6 +5,7 @@
 --
 -- * `lua-midi.midi_file` - MidiFile class for reading/writing MIDI files
 -- * `lua-midi.track` - Track class for MIDI tracks
+-- * `lua-midi.tempo_map` - Conversion between ticks and seconds
 -- * `lua-midi.event` - All MIDI event classes (available as `midi.event.*`)
 -- * `lua-midi.instrument` - General MIDI instrument definitions
 -- * `lua-midi.controller` - Controller names and RPN/NRPN helpers
@@ -32,6 +33,7 @@ return llx.contextlib.with(llx.lock_global_table(), function()
   return require 'llx.flatten_submodules' {
     require 'lua-midi.midi_file',
     require 'lua-midi.track',
+    require 'lua-midi.tempo_map',
     require 'lua-midi.instrument',
     require 'lua-midi.percussion',
     require 'lua-midi.controller',

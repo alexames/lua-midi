@@ -33,6 +33,19 @@ midi.MidiFile{format = 0, ticks = 480, tracks = {track}}:write('new.mid')
 
 -- Convert to and from strings
 local copy = midi.MidiFile.from_bytes(song:__tobytes())
+
+-- Inspect timing and notes
+print(song:get_duration(), 'seconds')
+local tempo_map = song:get_tempo_map()
+for _, note in ipairs(song.tracks[1]:get_notes()) do
+  print(tempo_map:tick_to_seconds(note.start), note)
+end
+
+-- Edit; each of these returns a new file
+local edited = song:transpose(2):quantize(120):to_format_0()
+
+-- Read files with invalid data bytes
+local damaged = midi.MidiFile.read('damaged.mid', {lenient = true})
 ```
 
 ## Dependencies
