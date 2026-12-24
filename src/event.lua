@@ -1010,16 +1010,6 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
 -- record a character encoding, so it is treated as plain bytes.
 -- @type TextMetaEvent
 TextMetaEvent = class 'TextMetaEvent' : extends(MetaEvent) {
-  -- llx up to 3.1.1 passes metamethods on to direct subclasses only, so the
-  -- ones that the text events need from MetaEvent are repeated here.
-  __init = function(self, time_delta, data, meta_command)
-    MetaEvent.__init(self, time_delta, data, meta_command)
-  end,
-
-  __eq = function(self, other)
-    return MetaEvent.__eq(self, other)
-  end,
-
   --- Get the text of the event.
   -- @return string The text
   get_text = function(self)

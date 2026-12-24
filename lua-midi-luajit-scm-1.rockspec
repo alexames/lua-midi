@@ -27,7 +27,7 @@ The same sources as the lua-midi rock, declared against LuaJIT 2.x.
 
 dependencies = {
    "luajit >= 2.0",
-   "llx-luajit >= 3.1.1",
+   "llx-luajit >= 4.0.0",
 }
 
 test = {
