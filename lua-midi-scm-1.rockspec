@@ -30,7 +30,7 @@ dependencies = {
 
 test = {
    type = "command",
-   command = "cd tests && for f in test_*.lua; do echo \"=== $f ===\"; lua \"$f\" || exit 1; done",
+   command = "cd tests && export LUA_INIT=@support/use_sources.lua && for f in test_*.lua; do echo \"=== $f ===\"; lua \"$f\" || exit 1; done",
 }
 
 build = {
