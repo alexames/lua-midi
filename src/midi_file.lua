@@ -234,10 +234,10 @@ MidiFile = class 'MidiFile' {
   -- @return string|nil Error message if invalid
   validate_format = function(self)
     -- Validate format number
-    if self.format < 0 or self.format > 2 then
+    if self.format ~= 0 and self.format ~= 1 and self.format ~= 2 then
       return false, compat.format(
-        'Invalid format number: %d (must be 0, 1, or 2)',
-        self.format)
+        'Invalid format number: %s (must be 0, 1, or 2)',
+        tostring(self.format))
     end
 
     local track_count = #self.tracks
@@ -432,7 +432,7 @@ MidiFile = class 'MidiFile' {
     -- Later revisions of the format may extend the header.
     midi_io.readBytes(file, header_length - 6)
 
-    while #midi_file.tracks < tracks_count do
+    local function read_chunk()
       local chunk_type = file:read(4)
       if not chunk_type or #chunk_type ~= 4 then
         error(compat.format(
@@ -447,6 +447,15 @@ MidiFile = class 'MidiFile' {
         midi_io.readBytes(file, midi_io.readUInt32be(file))
       end
     end
+
+    while #midi_file.tracks < tracks_count do
+      if options and options.lenient then
+        -- What was read before the damage is worth keeping.
+        if not pcall(read_chunk) then break end
+      else
+        read_chunk()
+      end
+    end
     return midi_file
   end,
 
@@ -454,10 +463,13 @@ MidiFile = class 'MidiFile' {
   -- RIFF MIDI (.rmi) files are read as well.
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
-  -- @param options table Optional settings. With `lenient = true`, data
-  --   bytes above 127 in channel events are read as 127, and meta events
-  --   with invalid data are kept as plain `MetaEvent`s, instead of either
-  --   making the file unreadable.
+  -- @param options table Optional settings. With `lenient = true`, damage
+  --   does not make the file unreadable: data bytes above 127 in channel
+  --   events are read as 127, meta events with invalid data are kept as
+  --   plain `MetaEvent`s, undefined status bytes are kept as
+  --   `EscapeEvent`s, a track ends at the first event that cannot be read,
+  --   and tracks missing from the end of the file are left out. The file
+  --   header still has to be valid.
   -- @return MidiFile Parsed MIDI file
   -- @raise error if file is invalid or cannot be read
   -- @usage
@@ -505,6 +517,9 @@ MidiFile = class 'MidiFile' {
       -- Convert signed encoding to unsigned 16-bit for writing
       midi_io.writeUInt16be(file, self.ticks.encoded + 65536)
     else
+      -- The field may have been assigned since the constructor checked it.
+      -- Files with a division of 0 exist, and are written as they were read.
+      if self.ticks ~= 0 then validation.assert_ticks(self.ticks) end
       midi_io.writeUInt16be(file, self.ticks)
     end
     for _, track in ipairs(self.tracks) do
@@ -518,7 +533,7 @@ MidiFile = class 'MidiFile' {
   -- @function MidiFile:write
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
-  -- @raise error if format validation fails
+  -- @raise error if format validation fails or the file cannot be written
   -- @usage
   -- song:write('output.mid')
   -- -- or with file handle
@@ -529,10 +544,12 @@ MidiFile = class 'MidiFile' {
     local bytes = self:__tobytes()
     if type(file_or_filename) == 'string' then
       with(assert(io.open(file_or_filename, 'wb')), function(file)
-        assert(file:write(bytes))
+        midi_io.writeBytes(file, bytes)
+        -- Closing flushes too, but its failure would go unnoticed.
+        assert(file:flush())
       end)
     else
-      file_or_filename:write(bytes)
+      midi_io.writeBytes(file_or_filename, bytes)
     end
   end,
 
@@ -569,13 +586,7 @@ MidiFile = class 'MidiFile' {
   -- Clones all tracks and events so the copy shares no mutable state.
   -- @return MidiFile A new MIDI file equal to this one
   clone = function(self)
-    local cloned_tracks = llx.List{}
-    for _, track in ipairs(self.tracks) do
-      table.insert(cloned_tracks, track:clone())
-    end
-    local ticks = SmpteDivision:__isinstance(self.ticks)
-      and self.ticks:clone() or self.ticks
-    return MidiFile(self.format, ticks, cloned_tracks)
+    return self:_map_tracks(function(track) return track:clone() end)
   end,
 
   --- Returns the binary contents of the MIDI file as a Lua string.

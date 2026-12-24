@@ -53,6 +53,96 @@ local function _is_end(event)
   return event.class == midi_event.EndOfTrackEvent
 end
 
+-- The longest delta time a variable-length quantity can hold
+local MAX_TIME_DELTA = 0x0FFFFFFF
+
+--- Put entries in order of their ticks, keeping the order of equal ones.
+-- @return table A new array of the same entries
+-- @local
+local function _sorted(entries)
+  local ordered = {}
+  for i, entry in ipairs(entries) do ordered[i] = {entry = entry, order = i} end
+  table.sort(ordered, function(a, b)
+    if a.entry.tick ~= b.entry.tick then return a.entry.tick < b.entry.tick end
+    return a.order < b.order
+  end)
+  for i, item in ipairs(ordered) do ordered[i] = item.entry end
+  return ordered
+end
+
+--- Whether a MIDI Channel Prefix event can give an event its channel.
+-- @local
+local function _takes_prefix(event)
+  return midi_event.TextMetaEvent:__isinstance(event)
+    or event.class == midi_event.SequencerSpecificEvent
+    or event.class == midi_event.SystemExclusiveEvent
+    or event.class == midi_event.EscapeEvent
+end
+
+--- Whether an event is sent to the port of its track.
+-- @local
+local function _takes_port(event)
+  return event.channel ~= nil
+    or event.class == midi_event.SystemExclusiveEvent
+    or event.class == midi_event.EscapeEvent
+end
+
+--- Follow MIDI Port and Channel Prefix events, which apply to the events
+-- after them. A prefix lasts until the next channel event.
+-- @return table State with the port and prefix in effect, and a method to
+--   advance it past an event
+-- @local
+local function _new_routing()
+  return {
+    advance = function(self, event)
+      if event.class == midi_event.PortChannelPrefixEvent then
+        self.port = event:get_port() or self.port
+      elseif event.class == midi_event.PrefixAssignmentEvent then
+        self.prefix = event:get_channel() or self.prefix
+      elseif event.channel then
+        self.prefix = nil
+      end
+    end,
+  }
+end
+
+--- Record the port and channel prefix that apply to the entries of a track.
+-- The port is 0 where the track does not give one.
+-- @local
+local function _record_routing(entries)
+  local routing = _new_routing()
+  for _, entry in ipairs(entries) do
+    routing:advance(entry.event)
+    if _takes_port(entry.event) then entry.port = routing.port or 0 end
+    if _takes_prefix(entry.event) then entry.prefix = routing.prefix end
+  end
+  return entries
+end
+
+--- Add the MIDI Port and Channel Prefix events that entries need to keep
+-- their recorded routing in a new order.
+-- @param entries table Array of entries in order
+-- @return table A new array of entries
+-- @local
+local function _restore_routing(entries)
+  local routing = _new_routing()
+  local restored = {}
+  local function add(tick, event)
+    table.insert(restored, {tick = tick, event = event})
+    routing:advance(event)
+  end
+  for _, entry in ipairs(entries) do
+    if entry.port and entry.port ~= (routing.port or 0) then
+      add(entry.tick, midi_event.PortChannelPrefixEvent(0, {entry.port}))
+    end
+    if entry.prefix and entry.prefix ~= routing.prefix then
+      add(entry.tick, midi_event.PrefixAssignmentEvent(0, {entry.prefix}))
+    end
+    add(entry.tick, entry.event)
+  end
+  return restored
+end
+
 --- Pair the note on and note off events among a track's entries.
 -- A note off ends the oldest sounding note of its channel and number.
 -- @return table Array of {on=, off=} entries by start; off is nil for a
@@ -65,7 +155,11 @@ local function _pair_notes(entries)
     local event = entry.event
     local is_on = event.class == midi_event.NoteBeginEvent
     if is_on or event.class == midi_event.NoteEndEvent then
-      local key = event.channel * 128 + event.note_number
+      local note_number = event.note_number
+      if type(note_number) == 'table' then  -- a member of an enum
+        note_number = llx.tointeger(note_number)
+      end
+      local key = event.channel * 128 + note_number
       local queue = sounding[key] or {first = 1}
       sounding[key] = queue
       if is_on and event.velocity > 0 then
@@ -101,6 +195,24 @@ Note = class 'Note' {
     self.velocity = velocity
     self.release_velocity = release_velocity or 0
     self.is_terminated = is_terminated ~= false
+  end,
+
+  __eq = function(self, other)
+    return self.class == other.class
+       and self.start == other.start
+       and self.duration == other.duration
+       and self.channel == other.channel
+       and self.note_number == other.note_number
+       and self.velocity == other.velocity
+       and self.release_velocity == other.release_velocity
+       and self.is_terminated == other.is_terminated
+  end,
+
+  --- Create an independent copy of this note.
+  -- @return Note A new note equal to this one
+  clone = function(self)
+    return Note(self.start, self.duration, self.channel, self.note_number,
+      self.velocity, self.release_velocity, self.is_terminated)
   end,
 
   __tostring = function(self)
@@ -142,34 +254,61 @@ Track = class 'Track' {
   --- Create a track from events at absolute ticks.
   -- The events are cloned and put in order; those at the same tick keep
   -- the order they are given in. End of Track events are replaced by a
-  -- single one at the end.
+  -- single one at the end. A gap too long for one delta time is bridged with
+  -- empty text events.
   -- @param entries table Array of {tick=, event=}
   -- @return Track A new track
   from_absolute = function(entries)
-    local ordered = {}
-    local last_tick = 0
-    for i, entry in ipairs(entries) do
-      last_tick = math.max(last_tick, entry.tick)
-      if not _is_end(entry.event) then
-        table.insert(ordered,
-          {tick = entry.tick, event = entry.event, order = i})
-      end
-    end
-    table.sort(ordered, function(a, b)
-      if a.tick ~= b.tick then return a.tick < b.tick end
-      return a.order < b.order
-    end)
-
     local track = Track()
-    local tick = 0
-    for _, entry in ipairs(ordered) do
-      local event = entry.event:clone()
-      event.time_delta = entry.tick - tick
-      tick = entry.tick
+    local tick, last_tick = 0, 0
+    local function append(event, at)
+      while at - tick > MAX_TIME_DELTA do
+        table.insert(track.events, midi_event.TextEvent(MAX_TIME_DELTA, ''))
+        tick = tick + MAX_TIME_DELTA
+      end
+      event.time_delta = at - tick
+      tick = at
       table.insert(track.events, event)
     end
-    table.insert(track.events, midi_event.EndOfTrackEvent(last_tick - tick))
+
+    for _, entry in ipairs(_sorted(entries)) do
+      last_tick = math.max(last_tick, entry.tick)
+      if not _is_end(entry.event) then
+        append(entry.event:clone(), entry.tick)
+      end
+    end
+    append(midi_event.EndOfTrackEvent(0), last_tick)
     return track
+  end,
+
+  --- Create a track from notes, the counterpart of `get_notes`.
+  -- A note that is not terminated gets no note off, but the track lasts at
+  -- least until its end. A note off is taken to end the oldest sounding note
+  -- of its pitch, so where one note lies within another of the same channel
+  -- and number, reading the track back swaps their ends.
+  -- @param notes table Array of `Note` objects in any order
+  -- @return Track A new track
+  -- @usage
+  -- local track = Track.from_notes{
+  --   Note(0, 480, 0, 60, 100), Note(480, 480, 0, 64, 100)}
+  from_notes = function(notes)
+    local entries, starts = {}, {}
+    for _, note in ipairs(notes) do
+      local finish = note.start + note.duration
+      local ending = note.is_terminated
+        and midi_event.NoteEndEvent(
+          0, note.channel, note.note_number, note.release_velocity)
+        or midi_event.EndOfTrackEvent(0)
+      table.insert(starts, {tick = note.start, event =
+        midi_event.NoteBeginEvent(
+          0, note.channel, note.note_number, note.velocity)})
+      -- At the same tick notes end before others start, but not before they
+      -- have started themselves.
+      table.insert(note.duration > 0 and entries or starts,
+        {tick = finish, event = ending})
+    end
+    for _, entry in ipairs(starts) do table.insert(entries, entry) end
+    return Track.from_absolute(entries)
   end,
 
   --- Get the length of the track.
@@ -193,35 +332,43 @@ Track = class 'Track' {
       local event = on.event
       table.insert(notes, Note(
         on.tick, (off and off.tick or length) - on.tick,
-        event.channel, event.note_number, event.velocity,
+        event.channel, pair.key % 128, event.velocity,
         off and off.event.velocity or 0, off ~= nil))
     end
     return notes
   end,
 
   --- Merge tracks into one, keeping every event at its absolute tick.
+  -- MIDI Port and Channel Prefix events are added where events of tracks
+  -- that differ in them are interleaved.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
     local merged = {}
     for _, track in ipairs(tracks) do
-      for _, entry in ipairs(_entries(track)) do
+      for _, entry in ipairs(_record_routing(_entries(track))) do
         table.insert(merged, entry)
       end
     end
-    return Track.from_absolute(merged)
+    return Track.from_absolute(_restore_routing(_sorted(merged)))
   end,
 
   --- Split the track by channel.
-  -- All of the new tracks have the length of this one.
+  -- All of the new tracks have the length of this one. Text and system
+  -- exclusive events with a MIDI Channel Prefix go to the track of that
+  -- channel, and each track is given the MIDI Port events it needs.
   -- @return List A track with the events that have no channel, such as
   --   tempo and text, followed by one for each channel in use
   split_channels = function(self)
     local groups = {}
     for channel = -1, 15 do groups[channel] = {} end
     local length = self:get_length()
-    for _, entry in ipairs(_entries(self)) do
-      table.insert(groups[entry.event.channel or -1], entry)
+    for _, entry in ipairs(_record_routing(_entries(self))) do
+      -- Prefix events are added again below where they are needed.
+      if entry.event.class ~= midi_event.PrefixAssignmentEvent then
+        local group = groups[entry.event.channel or entry.prefix or -1]
+        table.insert(group or groups[-1], entry)
+      end
     end
     local tracks = llx.List{}
     for channel = -1, 15 do
@@ -229,7 +376,7 @@ Track = class 'Track' {
       if channel == -1 or #group > 0 then
         table.insert(group,
           {tick = length, event = midi_event.EndOfTrackEvent(0)})
-        table.insert(tracks, Track.from_absolute(group))
+        table.insert(tracks, Track.from_absolute(_restore_routing(group)))
       end
     end
     return tracks
@@ -258,7 +405,8 @@ Track = class 'Track' {
 
   --- Move the notes of the track towards a grid.
   -- Notes keep their length, but are cut short where they would run into
-  -- the next note of the same pitch. Other events stay in place.
+  -- the next note of the same pitch, and left out where that note starts at
+  -- the same tick. Other events stay in place.
   -- @function Track:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings: `strength`, how far to move
@@ -297,15 +445,27 @@ Track = class 'Track' {
       local before = previous[pair.key]
       if before and before.off and before.original_end <= original_start then
         before.off.tick = math.min(before.off.tick, on.tick)
+        if before.off.tick == before.on.tick
+            and before.original_end > before.original_start then
+          before.on.is_dropped, before.off.is_dropped = true, true
+        end
       end
+      pair.original_start = original_start
       previous[pair.key] = pair
     end
-    return Track.from_absolute(entries)
+
+    local kept = {}
+    for _, entry in ipairs(entries) do
+      if not entry.is_dropped then table.insert(kept, entry) end
+    end
+    return Track.from_absolute(kept)
   end,
 
   --- Serialize track event data to a string buffer.
   -- Appends the End of Track event every track must finish with if the
-  -- last event is not one already.
+  -- last event is not one already. One followed by other events, as when
+  -- events are added to a track that was read, is left out, but its delta
+  -- time still counts.
   -- @return string The serialized track data
   -- @local
   _serialize_events = function(self)
@@ -314,10 +474,20 @@ Track = class 'Track' {
       write = function(_, s) parts[#parts + 1] = s end
     }
     local context = _new_context()
-    for _, event in ipairs(self.events) do
-      event:write(buffer, context)
-    end
     local last = self.events[#self.events]
+    local skipped = 0
+    for i, event in ipairs(self.events) do
+      if _is_end(event) and i < #self.events then
+        skipped = skipped + event.time_delta
+      else
+        if skipped > 0 then
+          event = event:clone()
+          event.time_delta = event.time_delta + skipped
+          skipped = 0
+        end
+        event:write(buffer, context)
+      end
+    end
     if not last or last.class ~= midi_event.EndOfTrackEvent then
       midi_event.EndOfTrackEvent(0):write(buffer, context)
     end
@@ -343,13 +513,21 @@ Track = class 'Track' {
   _read_body = function(file, options)
     local track = Track()
     local track_byte_length = midi_io.readUInt32be(file)
-    local reader = midi_io.string_reader(
-      midi_io.readBytes(file, track_byte_length))
     local context = _new_context()
     context.lenient = options and options.lenient
-    -- An event running past the declared length raises an EOF error.
-    while reader:seek() < track_byte_length do
-      table.insert(track.events, midi_event.Event.read(reader, context))
+    local read = context.lenient and midi_io.readAvailable or midi_io.readBytes
+    local data = read(file, track_byte_length)
+    local reader = midi_io.string_reader(data)
+    local function read_events()
+      -- An event running past the declared length raises an EOF error.
+      while reader:seek() < #data do
+        table.insert(track.events, midi_event.Event.read(reader, context))
+      end
+    end
+    if context.lenient then
+      pcall(read_events)  -- keeps the events before one that is unreadable
+    else
+      read_events()
     end
     return track
   end,
@@ -362,9 +540,9 @@ Track = class 'Track' {
   -- @param file file A binary output file handle
   write = function(self, file)
     local track_data = self:_serialize_events()
-    file:write('MTrk')
+    midi_io.writeBytes(file, 'MTrk')
     midi_io.writeUInt32be(file, #track_data)
-    file:write(track_data)
+    midi_io.writeBytes(file, track_data)
   end,
 
   --- Equality comparison for tracks.

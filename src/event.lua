@@ -99,6 +99,15 @@ local function _bytes_equal(a, b)
   return true
 end
 
+--- Quote text for display, escaping control characters.
+-- @local
+local function _quote(text)
+  return '"' .. text:gsub('[%c"\\]', function(character)
+    if character == '"' or character == '\\' then return '\\' .. character end
+    return compat.format('\\%03d', string.byte(character))
+  end) .. '"'
+end
+
 --- Reduce an enum member, such as an instrument, to its number.
 -- Any other value is returned unchanged for validation to judge.
 -- @local
@@ -215,10 +224,11 @@ Event = class 'Event' {
 
   --- Read an event from file using running status and registered event types.
   -- @param file file Binary input file handle
-  -- @param context table Context with previous_command_byte for running
-  --   status, and lenient to tolerate invalid values
+  -- @param context table Optional context with previous_command_byte for
+  --   running status, and lenient to tolerate invalid values
   -- @return Event The parsed event
   read = function(file, context)
+    context = context or { previous_command_byte = 0 }
     local time_delta = TimedEvent._read_event_time(file)
     local command_byte = midi_io.readUInt8be(file)
     local event_byte = nil
@@ -234,6 +244,9 @@ Event = class 'Event' {
       local SystemEventType = Event.system_types[command_byte]
       if SystemEventType then
         return SystemEventType.read(file, time_delta)
+      elseif context.lenient then
+        -- An undefined message has no known length; keep its status byte.
+        return EscapeEvent(time_delta, { command_byte })
       else
         error(compat.format('Unknown system message: 0x%02X', command_byte))
       end
@@ -270,8 +283,10 @@ Event = class 'Event' {
   --- Write an event to file, using running status optimization.
   -- @function Event:write
   -- @param file file Binary output file handle
-  -- @param context table Context with previous_command_byte for running status
+  -- @param context table Optional context with previous_command_byte for
+  --   running status; without it the command byte is always written
   write = function(self, file, context)
+    context = context or { previous_command_byte = 0 }
     -- Fields may have been assigned since the constructor checked them.
     validation.assert_channel(self.channel)
     TimedEvent._write_event_time(file, self.time_delta)
@@ -284,9 +299,9 @@ Event = class 'Event' {
 
     if self.schema then
       for _, field in ipairs(self.schema) do
-        local byte = assert(
+        local byte = _enum_value(assert(
           self[field],
-          compat.format('No field %s on Event', field))
+          compat.format('No field %s on Event', field)))
         validation.assert_7bit(byte, field)
         midi_io.writeUInt8be(file, byte)
       end
@@ -308,7 +323,9 @@ Event = class 'Event' {
     local fields = self.schema or self.fields
     if fields then
       for _, field in ipairs(fields) do
-        if self[field] ~= other[field] then return false end
+        if _enum_value(self[field]) ~= _enum_value(other[field]) then
+          return false
+        end
       end
     end
     return true
@@ -338,7 +355,7 @@ Event = class 'Event' {
         local value = assert(
           self[field],
           compat.format('No field %s on Event', field))
-        table.insert(argument_strings, value)
+        table.insert(argument_strings, _enum_value(value))
       end
     end
     return compat.format(
@@ -702,8 +719,9 @@ MIDITimeCodeQuarterFrameEvent =
   end,
 
   write = function(self, file, context)
-    local data = bor(lshift(band(self.message_type, 0x07), 4),
-                     band(self.values, 0x0F))
+    validation.assert_3bit(self.message_type, 'Message type')
+    validation.assert_4bit(self.values, 'MTC values')
+    local data = bor(lshift(self.message_type, 4), self.values)
     _write_escaped(file, self.time_delta, context, 0xF1, data)
   end,
 
@@ -884,6 +902,13 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
     return self.data
   end,
 
+  --- Check the fields of the event, which may have been assigned since
+  -- the constructor did. Subclasses with canonical fields override this.
+  -- @raise error if a field is invalid
+  -- @local
+  _validate = function(self)
+  end,
+
   --- Read a meta event from file.
   -- @param file file Binary input file handle
   -- @param time_delta number Delta time already read
@@ -912,6 +937,7 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
   -- @param context table Write context; meta events cancel running status
   write = function(self, file, context)
     assert(self.meta_command, 'Meta event has no meta_command')
+    self:_validate()
     TimedEvent._write_event_time(file, self.time_delta)
     midi_io.writeUInt8be(file, 0xFF)
     midi_io.writeUInt8be(file, self.meta_command)
@@ -939,6 +965,10 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
 
   __tostring = function(self)
     local argument_strings = { self.time_delta }
+    if self.class == MetaEvent and self.meta_command then
+      table.insert(argument_strings,
+        compat.format('type=0x%02X', self.meta_command))
+    end
     local data = self:_get_data()
     for i = 1, #data do
       table.insert(argument_strings, data[i])
@@ -973,6 +1003,11 @@ TextMetaEvent = class 'TextMetaEvent' : extends(MetaEvent) {
   set_text = function(self, text)
     assert(type(text) == 'string', 'Text must be a string')
     self.data = _copy_bytes(text)
+  end,
+
+  __tostring = function(self)
+    return compat.format('%s(%d, %s)',
+      self.class.__name, self.time_delta, _quote(self:get_text()))
   end,
 }
 
@@ -1152,8 +1187,12 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
         'SetTempoEvent expects 0 or 3 data bytes, got %d',
         #self.data), 2)
     end
-    validation.assert_tempo(self.tempo)
+    self:_validate()
     self.data = nil  -- canonical fields are the sole source of truth
+  end,
+
+  _validate = function(self)
+    validation.assert_tempo(self.tempo)
   end,
 
   _get_data = function(self)
@@ -1251,6 +1290,11 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
         'SMPTEOffsetEvent expects 0 or 5 data bytes, got %d',
         #self.data), 2)
     end
+    self:_validate()
+    self.data = nil  -- canonical fields are the sole source of truth
+  end,
+
+  _validate = function(self)
     validation.assert_smpte_frame_rate(self.frame_rate)
     validation.assert_smpte_hours(self.hours)
     validation.assert_smpte_minutes(self.minutes)
@@ -1258,7 +1302,6 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
     validation.assert_smpte_frames(self.frames)
     validation.assert_smpte_fractional_frames(
       self.fractional_frames)
-    self.data = nil  -- canonical fields are the sole source of truth
   end,
 
   _get_data = function(self)
@@ -1362,6 +1405,11 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
         'TimeSignatureEvent expects 0 or 4 data bytes, got %d',
         #self.data), 2)
     end
+    self:_validate()
+    self.data = nil  -- canonical fields are the sole source of truth
+  end,
+
+  _validate = function(self)
     validation.assert_8bit(self.numerator, 'Numerator')
     validation.assert_denominator(self.denominator)
     validation.assert_8bit(
@@ -1370,7 +1418,6 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
     validation.assert_8bit(
       self.thirty_seconds_per_quarter,
       'Thirty-seconds per quarter')
-    self.data = nil  -- canonical fields are the sole source of truth
   end,
 
   --- Get time signature components.
@@ -1454,6 +1501,9 @@ KeySignatureEvent = class 'KeySignatureEvent' : extends(MetaEvent) {
       if sf > 127 then sf = sf - 256 end
       self.sharps_flats = sf
       self.is_minor = self.data[2] == 1
+      -- Some files hold other values, such as 255. They are read as major,
+      -- but kept so that writing the event does not change it.
+      if self.data[2] > 1 then self._unknown_mode = self.data[2] end
     elseif #self.data == 0 then
       self.sharps_flats = 0
       self.is_minor = false
@@ -1462,9 +1512,13 @@ KeySignatureEvent = class 'KeySignatureEvent' : extends(MetaEvent) {
         'KeySignatureEvent expects 0 or 2 data bytes, got %d',
         #self.data), 2)
     end
+    self:_validate()
+    self.data = nil  -- canonical fields are the sole source of truth
+  end,
+
+  _validate = function(self)
     validation.assert_sharps_flats(self.sharps_flats)
     validation.assert_boolean(self.is_minor, 'is_minor')
-    self.data = nil  -- canonical fields are the sole source of truth
   end,
 
   --- Get key signature components.
@@ -1480,7 +1534,7 @@ KeySignatureEvent = class 'KeySignatureEvent' : extends(MetaEvent) {
     -- Convert from signed to unsigned for raw bytes
     local sf = self.sharps_flats
     if sf < 0 then sf = sf + 256 end
-    return { sf, self.is_minor and 1 or 0 }
+    return { sf, self.is_minor and 1 or self._unknown_mode or 0 }
   end,
 
   --- Set key signature.
@@ -1492,6 +1546,7 @@ KeySignatureEvent = class 'KeySignatureEvent' : extends(MetaEvent) {
     validation.assert_boolean(is_minor, 'is_minor')
     self.sharps_flats = sharps_flats
     self.is_minor = is_minor
+    self._unknown_mode = nil
   end,
 
   __tostring = function(self)

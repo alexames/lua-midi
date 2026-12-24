@@ -41,10 +41,17 @@ for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
 end
 
+-- Build a track from notes: start, duration, channel, number, velocity
+local melody = midi.Track.from_notes{
+  midi.Note(0, 480, 0, 60, 100), midi.Note(480, 480, 0, 64, 100)}
+
+-- Events hold plain numbers; compare them with the value of an enum member
+local is_violin = violin.new_program_number == midi.instrument.violin.value
+
 -- Edit; each of these returns a new file
 local edited = song:transpose(2):quantize(120):to_format_0()
 
--- Read files with invalid data bytes
+-- Read damaged files, keeping what is readable
 local damaged = midi.MidiFile.read('damaged.mid', {lenient = true})
 ```
 
