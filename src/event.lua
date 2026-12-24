@@ -79,6 +79,16 @@ local function _copy_bytes(data)
   return bytes
 end
 
+--- Read a data byte of a channel message.
+-- In a lenient read a byte with its top bit set becomes 127; otherwise it
+-- is returned as it is for validation to reject.
+-- @local
+local function _read_data_byte(file, context, event_byte)
+  local byte = event_byte or midi_io.readUInt8be(file)
+  if byte > 0x7F and context.lenient then return 0x7F end
+  return byte
+end
+
 --- Compare two arrays of bytes.
 -- @local
 local function _bytes_equal(a, b)
@@ -205,7 +215,8 @@ Event = class 'Event' {
 
   --- Read an event from file using running status and registered event types.
   -- @param file file Binary input file handle
-  -- @param context table Context with previous_command_byte for running status
+  -- @param context table Context with previous_command_byte for running
+  --   status, and lenient to tolerate invalid values
   -- @return Event The parsed event
   read = function(file, context)
     local time_delta = TimedEvent._read_event_time(file)
@@ -215,7 +226,7 @@ Event = class 'Event' {
     -- Handle 0xFF (Meta Event) - special case for MIDI files
     -- In MIDI files, 0xFF indicates a meta event, not system reset
     if command_byte == 0xFF then
-      return MetaEvent.read(file, time_delta)
+      return MetaEvent.read(file, time_delta, context)
     end
 
     -- Handle System messages (0xF0-0xFE) - these don't use running status
@@ -246,7 +257,7 @@ Event = class 'Event' {
       -- (e.g. note_number, velocity)
       local args = {}
       for _ = 1, #EventType.schema do
-        table.insert(args, event_byte or midi_io.readUInt8be(file))
+        table.insert(args, _read_data_byte(file, context, event_byte))
         event_byte = nil
       end
       return EventType(time_delta, channel, compat.unpack(args))
@@ -431,9 +442,11 @@ ControllerChangeEvent = class 'ControllerChangeEvent' : extends(Event) {
   -- @function ControllerChangeEvent:__init
   -- @param time_delta number Delta time in ticks
   -- @param channel number MIDI channel (0-15)
-  -- @param controller_number number Controller number (0-127)
+  -- @param controller_number number|table Controller number (0-127), or a
+  --   member of the controller enum
   -- @param value number Controller value (0-127)
   __init = function(self, time_delta, channel, controller_number, value)
+    controller_number = _enum_value(controller_number)
     validation.assert_channel(channel)
     validation.assert_controller(controller_number)
     validation.assert_7bit(value, 'Controller value')
@@ -514,8 +527,10 @@ PitchWheelChangeEvent = class 'PitchWheelChangeEvent' : extends(Event) {
   end,
 
   read = function(file, time_delta, channel, context, event_byte)
-    local lsb = event_byte or midi_io.readUInt8be(file)
-    local msb = midi_io.readUInt8be(file)
+    local lsb = _read_data_byte(file, context, event_byte)
+    local msb = _read_data_byte(file, context)
+    validation.assert_7bit(lsb, 'Pitch bend low byte')
+    validation.assert_7bit(msb, 'Pitch bend high byte')
     return PitchWheelChangeEvent(time_delta, channel, bor(lshift(msb, 7), lsb))
   end,
 
@@ -855,7 +870,7 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
     TimedEvent.__init(self, time_delta)
     self.data = _copy_bytes(data)
     if meta_command then
-      validation.assert_7bit(meta_command, 'Meta command')
+      validation.assert_8bit(meta_command, 'Meta command')
       self.meta_command = meta_command
     end
   end,
@@ -872,18 +887,23 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
   --- Read a meta event from file.
   -- @param file file Binary input file handle
   -- @param time_delta number Delta time already read
+  -- @param context table Optional read context. If it is lenient, an event
+  --   whose data is invalid is returned as a plain MetaEvent holding it.
   -- @return MetaEvent The parsed meta event
-  read = function(file, time_delta)
+  read = function(file, time_delta, context)
     local meta_command = midi_io.readUInt8be(file)
     -- Meta event data length is a variable-length quantity per the MIDI spec
     local length = TimedEvent._read_event_time(file)
     local data = _copy_bytes(midi_io.readBytes(file, length))
     local meta_event = MetaEvent.types[meta_command]
     if meta_event then
-      return meta_event(time_delta, data)
-    else
-      return MetaEvent(time_delta, data, meta_command)
+      if not (context and context.lenient) then
+        return meta_event(time_delta, data)
+      end
+      local ok, event = pcall(meta_event, time_delta, data)
+      if ok then return event end
     end
+    return MetaEvent(time_delta, data, meta_command)
   end,
 
   --- Write the meta event to file.

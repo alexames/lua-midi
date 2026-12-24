@@ -92,6 +92,16 @@ function readUInt32be(file)
   return bor(bor(lshift(a, 24), lshift(b, 16)), bor(lshift(c, 8), d))
 end
 
+--- Read a 32-bit unsigned integer from a file in little-endian byte order.
+-- Used by the RIFF container of .rmi files.
+-- @param file file An open file handle for reading
+-- @return number The 32-bit integer value
+-- @raise error on unexpected EOF
+function readUInt32le(file)
+  local a, b, c, d = _read_bytes(file, 4):byte(1, 4)
+  return a + b * 0x100 + c * 0x10000 + d * 0x1000000
+end
+
 --- Read a 16-bit unsigned integer from a file in big-endian byte order.
 -- @param file file An open file handle for reading
 -- @return number The 16-bit integer value

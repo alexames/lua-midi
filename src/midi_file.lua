@@ -29,7 +29,9 @@
 local llx = require 'llx'
 local compat = require 'llx.compat'
 local midi_io = require 'lua-midi.io'
+local midi_event = require 'lua-midi.event'
 local midi_track = require 'lua-midi.track'
+local tempo_map = require 'lua-midi.tempo_map'
 local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
@@ -107,6 +109,23 @@ local function _decode_smpte(ticks_raw)
   local ticks_per_frame = band(ticks_raw, 0xFF)
   local frame_rate = _code_to_frame_rate[frame_rate_code] or frame_rate_code
   return SmpteDivision(frame_rate, ticks_per_frame)
+end
+
+--- Extract the MIDI file held by a RIFF MIDI (.rmi) file.
+-- @param file file File handle positioned after the 'RIFF' identifier
+-- @return string Contents of the 'data' chunk
+-- @raise error if the file holds no MIDI data
+-- @local
+local function _read_riff(file)
+  midi_io.readUInt32le(file)  -- container size; the chunks have their own
+  assert(file:read(4) == 'RMID', 'RIFF file does not hold MIDI data')
+  while true do
+    local chunk_type = file:read(4)
+    assert(chunk_type and #chunk_type == 4, 'RIFF file has no data chunk')
+    local size = midi_io.readUInt32le(file)
+    if chunk_type == 'data' then return midi_io.readBytes(file, size) end
+    midi_io.readBytes(file, size + size % 2)  -- padded to an even length
+  end
 end
 
 --- MidiFile class for reading and writing Standard MIDI Files (SMF).
@@ -270,13 +289,134 @@ MidiFile = class 'MidiFile' {
     return #self.tracks
   end,
 
+  --- Get the tracks that play together.
+  -- @local
+  _simultaneous_tracks = function(self, pattern)
+    if not self:is_format_2() then return self.tracks end
+    local track = self.tracks[pattern]
+    if not track then
+      error('Format 2 files need the index of one of their patterns', 3)
+    end
+    return {track}
+  end,
+
+  --- Get the tempo over the course of the file.
+  -- The result does not follow later changes to the file.
+  -- @function MidiFile:get_tempo_map
+  -- @param pattern number Pattern index (1-based), for format 2 only,
+  --   where each pattern has its own tempo
+  -- @return TempoMap Tempo map, which converts between ticks and seconds
+  get_tempo_map = function(self, pattern)
+    local changes = {}
+    for _, track in ipairs(self:_simultaneous_tracks(pattern)) do
+      for tick, event in track:absolute_events() do
+        if event.class == midi_event.SetTempoEvent then
+          table.insert(changes, {tick = tick, tempo = event.tempo})
+        end
+      end
+    end
+    return tempo_map.TempoMap(self.ticks, changes)
+  end,
+
+  --- Get the length of the file in ticks.
+  -- @function MidiFile:get_length
+  -- @param pattern number Pattern index (1-based), for format 2 only
+  -- @return number Length of the longest track
+  get_length = function(self, pattern)
+    local length = 0
+    for _, track in ipairs(self:_simultaneous_tracks(pattern)) do
+      length = math.max(length, track:get_length())
+    end
+    return length
+  end,
+
+  --- Get the playing time of the file.
+  -- @function MidiFile:get_duration
+  -- @param pattern number Pattern index (1-based), for format 2 only
+  -- @return number Duration in seconds
+  get_duration = function(self, pattern)
+    return self:get_tempo_map(pattern)
+      :tick_to_seconds(self:get_length(pattern))
+  end,
+
+  --- Create a copy of the file with other tracks.
+  -- @local
+  _with_tracks = function(self, format, tracks)
+    local copy = MidiFile{format = format, tracks = tracks}
+    copy.ticks = SmpteDivision:__isinstance(self.ticks)
+      and self.ticks:clone() or self.ticks
+    return copy
+  end,
+
+  --- Create a copy with a function applied to every track.
+  -- @local
+  _map_tracks = function(self, transform)
+    local tracks = llx.List{}
+    for _, track in ipairs(self.tracks) do
+      table.insert(tracks, transform(track))
+    end
+    return self:_with_tracks(self.format, tracks)
+  end,
+
+  --- Convert the file to format 0, merging its tracks into one.
+  -- @return MidiFile A new MIDI file
+  -- @raise error if this is a format 2 file, whose patterns are independent
+  to_format_0 = function(self)
+    if self:is_format_2() then
+      error('Format 2 files cannot be converted', 2)
+    end
+    return self:_with_tracks(
+      0, llx.List{midi_track.Track.merge(self.tracks)})
+  end,
+
+  --- Convert the file to format 1.
+  -- The track of a format 0 file is split into one with the events that
+  -- have no channel and one for each channel in use.
+  -- @return MidiFile A new MIDI file
+  -- @raise error if this is a format 2 file, whose patterns are independent
+  to_format_1 = function(self)
+    if self:is_format_2() then
+      error('Format 2 files cannot be converted', 2)
+    end
+    if self:is_format_1() then return self:clone() end
+    self:assert_valid_format()
+    return self:_with_tracks(1, self.tracks[1]:split_channels())
+  end,
+
+  --- Transpose the notes of every track; see `Track:transpose`.
+  -- @function MidiFile:transpose
+  -- @param semitones number Semitones to move up, or down if negative
+  -- @param options table Optional settings
+  -- @return MidiFile A new MIDI file
+  transpose = function(self, semitones, options)
+    return self:_map_tracks(function(track)
+      return track:transpose(semitones, options)
+    end)
+  end,
+
+  --- Move the notes of every track towards a grid; see `Track:quantize`.
+  -- @function MidiFile:quantize
+  -- @param grid number Grid spacing in ticks
+  -- @param options table Optional settings
+  -- @return MidiFile A new MIDI file
+  quantize = function(self, grid, options)
+    return self:_map_tracks(function(track)
+      return track:quantize(grid, options)
+    end)
+  end,
+
   --- Internal function to read a MidiFile from an open file handle.
   -- @param file file File handle opened in binary read mode
+  -- @param options table Optional; see `read`
   -- @return MidiFile Parsed MIDI file
   -- @local
-  _read_file = function(file)
+  _read_file = function(file, options)
+    local file_type = file:read(4)
+    if file_type == 'RIFF' then
+      return MidiFile.from_bytes(_read_riff(file), options)
+    end
+    assert(file_type == 'MThd', 'Invalid MIDI file header')
     local midi_file = MidiFile()
-    assert(file:read(4) == 'MThd', 'Invalid MIDI file header')
     local header_length = midi_io.readUInt32be(file)
     assert(header_length >= 6, 'Invalid MIDI header length')
     midi_file.format = midi_io.readUInt16be(file)
@@ -300,7 +440,8 @@ MidiFile = class 'MidiFile' {
           tracks_count, #midi_file.tracks))
       end
       if chunk_type == 'MTrk' then
-        table.insert(midi_file.tracks, midi_track.Track._read_body(file))
+        table.insert(
+          midi_file.tracks, midi_track.Track._read_body(file, options))
       else
         -- Chunks of an unknown type are to be ignored.
         midi_io.readBytes(file, midi_io.readUInt32be(file))
@@ -310,31 +451,40 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Read a MidiFile from a filename or file handle.
+  -- RIFF MIDI (.rmi) files are read as well.
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
+  -- @param options table Optional settings. With `lenient = true`, data
+  --   bytes above 127 in channel events are read as 127, and meta events
+  --   with invalid data are kept as plain `MetaEvent`s, instead of either
+  --   making the file unreadable.
   -- @return MidiFile Parsed MIDI file
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')
+  -- local damaged = MidiFile.read('damaged.mid', {lenient = true})
   -- -- or with file handle
   -- local f = io.open('song.mid', 'rb')
   -- local song = MidiFile.read(f)
   -- f:close()
-  read = function(file_or_filename)
+  read = function(file_or_filename, options)
     if type(file_or_filename) == 'string' then
-      return with(assert(io.open(file_or_filename, 'rb')), MidiFile._read_file)
+      return with(assert(io.open(file_or_filename, 'rb')), function(file)
+        return MidiFile._read_file(file, options)
+      end)
     else
-      return MidiFile._read_file(file_or_filename)
+      return MidiFile._read_file(file_or_filename, options)
     end
   end,
 
   --- Read a MidiFile from a string holding the contents of a MIDI file.
   -- The counterpart of `__tobytes`.
   -- @param bytes string Binary MIDI file data
+  -- @param options table Optional; see `read`
   -- @return MidiFile Parsed MIDI file
   -- @raise error if the data is invalid
-  from_bytes = function(bytes)
-    return MidiFile._read_file(midi_io.string_reader(bytes))
+  from_bytes = function(bytes, options)
+    return MidiFile._read_file(midi_io.string_reader(bytes), options)
   end,
 
   --- Internal function to write a MidiFile to an open file handle.
