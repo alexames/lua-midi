@@ -58,7 +58,7 @@ local damaged = midi.MidiFile.read('damaged.mid', {lenient = true})
 ## Dependencies
 
 - [Lua](https://www.lua.org/) 5.1 through 5.5, or [LuaJIT](https://luajit.org/) 2.x
-- [llx](https://github.com/alexames/llx) >= 3.0 -- Lua extensions library
+- [llx](https://github.com/alexames/llx) >= 3.1.1 -- Lua extensions library
 
 `lua-midi-scm-1.rockspec` declares Lua 5.1 through 5.5;
 `lua-midi-luajit-scm-1.rockspec` ships the same modules against LuaJIT and
