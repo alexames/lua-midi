@@ -95,9 +95,112 @@ describe('Splitting', function()
     check(Track{
       volume(0, 2, 1), sysex(0, {1}), on(0, 1, 60, 1), on(0, 0, 60, 0),
       off(0, 0, 61, 0), END(0),
-    }, Track{END(0)}, Track{on(0, 0, 60, 0), off(0, 0, 61, 0), END(0)}, Track{
-      sysex(0, {1}), on(0, 1, 60, 1), END(0),
-    }, Track{volume(0, 2, 1), END(0)})
+    }, Track{sysex(0, {1}), END(0)}, Track{
+      on(0, 0, 60, 0), off(0, 0, 61, 0), END(0),
+    }, Track{on(0, 1, 60, 1), END(0)}, Track{volume(0, 2, 1), END(0)})
+  end)
+
+  it('should only move system messages where that keeps an order', function()
+    -- The channel of the track of each system message, in the order of tracks
+    local function channels_of(track)
+      local channels = {}
+      for i, part in ipairs(track:split_channels()) do
+        local channel = i == 1 and 'none' or nil
+        for _, e in ipairs(part.events) do channel = channel or e.channel end
+        for _, e in ipairs(part.events) do
+          if not e.channel and not event.MetaEvent:__isinstance(e) then
+            table.insert(channels, channel)
+          end
+        end
+      end
+      return table.concat(channels, ' ')
+    end
+
+    local message = sysex(0, {1})
+    local function set(channel, delta) return volume(delta or 0, channel, 1) end
+    for _, case in ipairs{
+      {'none', message},
+      {'none', message, set(0)},
+      {'none', set(9), sysex(9, {1})},
+      {'none', set(1), message, set(0)},
+      {'none', set(3), message, set(5), set(0)},
+      {'none', set(3), message, set(0), set(5)},
+      {'9', set(9), message},
+      {'9', set(9), set(0), message},
+      {'9', set(0), set(9), message},
+      {'9', set(9), message, set(9)},
+      {'9', set(9), message, set(12)},
+      {'9', set(9), message, set(0, 9)},
+      {'3', set(3), set(9), message, set(5)},
+      {'9 9', set(9), message, message},
+      {'none 9', set(9), message, set(5), message},
+    } do
+      local expected = table.remove(case, 1)
+      expect(channels_of(Track(case))).to.be_equal_to(expected)
+    end
+  end)
+
+  it('should treat all system messages alike', function()
+    for _, message in ipairs{
+      sysex(0, {1}), event.EscapeEvent(0, {0xFA}),
+      event.MIDITimeCodeQuarterFrameEvent(0, 1, 2),
+      event.SongPositionPointerEvent(0, 5), event.SongSelectEvent(0, 5),
+      event.TuneRequestEvent(0), event.TimingClockEvent(0),
+      event.StartEvent(0), event.ContinueEvent(0), event.StopEvent(0),
+      event.ActiveSensingEvent(0), event.SystemResetEvent(0),
+    } do
+      check(Track{
+        volume(0, 0, 1), port(0, 1), message, volume(0, 3, 1), sysex(0, {2}),
+        message, volume(0, 3, 2), END(0),
+      }, Track{port(0, 1), message, END(0)}, Track{
+        volume(0, 0, 1), END(0),
+      }, Track{
+        port(0, 1), volume(0, 3, 1), sysex(0, {2}), message, volume(0, 3, 2),
+        END(0),
+      })
+      expect_track(Track.merge{
+        Track{port(0, 1), volume(0, 0, 1)}, Track{message},
+      }, Track{port(0, 1), volume(0, 0, 1), port(0, 0), message, END(0)})
+    end
+  end)
+
+  it('should keep the packets of a system message together', function()
+    local function escape(delta, ...)
+      return event.EscapeEvent(delta, {...})
+    end
+    local start = sysex(0, {1}, false)
+    check(Track{
+      volume(0, 5, 1), start, escape(9, 2), volume(0, 5, 2),
+      escape(0, 3, 0xF7), escape(0, 0xFA), END(0),
+    }, Track{start, escape(9, 2), escape(0, 3, 0xF7), END(0)}, Track{
+      volume(0, 5, 1), volume(9, 5, 2), escape(0, 0xFA), END(0),
+    })
+    check(Track{
+      prefix(0, 3), start, volume(0, 5, 1), escape(9, 2, 0xF7), END(0),
+    }, Track{END(9)}, Track{prefix(0, 3), start, escape(9, 2, 0xF7), END(0)},
+      Track{volume(0, 5, 1), END(9)})
+    -- There is no channel event that would end the prefix in the first track.
+    check(Track{
+      start, prefix(9, 3), escape(0, 2, 0xF7), prefix(0, 4), sysex(0, {2}),
+      off(0, 4, 60, 0), start, escape(0, 0xF7), text(9, 'a'), END(0),
+    }, Track{
+      start, escape(9, 2, 0xF7), sysex(0, {2}), start, escape(0, 0xF7),
+      text(9, 'a'), END(0),
+    }, Track{off(9, 4, 60, 0), END(9)})
+    -- This one has no other packets.
+    check(Track{
+      volume(0, 5, 1), start, sysex(0, {2}), escape(0, 3, 0xF7), END(0),
+    }, Track{END(0)}, Track{
+      volume(0, 5, 1), start, sysex(0, {2}), escape(0, 3, 0xF7), END(0),
+    })
+  end)
+
+  it('should give the same tracks again after merging them', function()
+    local file = midi.MidiFile{format = 0, tracks = {Track{
+      volume(0, 1, 1), sysex(0, {1}), volume(0, 0, 1), sysex(0, {2}),
+      volume(9, 3, 1), volume(0, 9, 1), sysex(0, {3}), volume(0, 5, 1),
+    }}}:to_format_1()
+    expect(file:to_format_0():to_format_1() == file).to.be_true()
   end)
 
   it('should not move system messages because of notes', function()

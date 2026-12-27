@@ -92,9 +92,7 @@ end
 --- Whether an event is sent to the port of its track.
 -- @local
 local function _takes_port(event)
-  return event.channel ~= nil
-    or event.class == midi_event.SystemExclusiveEvent
-    or event.class == midi_event.EscapeEvent
+  return event.channel ~= nil or not midi_event.MetaEvent:__isinstance(event)
 end
 
 --- Follow MIDI Port and Channel Prefix events, which apply to the events
@@ -282,52 +280,92 @@ local function _new_seam()
   }
 end
 
+--- Find the packets of system exclusive messages that are split over several
+-- events.
+-- @param entries table Array of entries in order, with their routing
+-- @return table For the index of each packet, that of the first one of its
+--   message
+-- @local
+local function _find_packets(entries)
+  local packets = {}
+  local starts = {}  -- by port, the first packet of an unfinished message
+  for i, entry in ipairs(entries) do
+    local event, port = entry.event, entry.port
+    if event.class == midi_event.SystemExclusiveEvent then
+      starts[port] = not event.is_terminated and i or nil
+    elseif event.class == midi_event.EscapeEvent and starts[port] then
+      local start = starts[port]
+      packets[start], packets[i] = start, start
+      if event.data[#event.data] == 0xF7 then starts[port] = nil end
+    end
+  end
+  return packets
+end
+
 --- Choose the track of every entry when splitting by channel.
 -- This is the track of its channel or channel prefix, or else the first one.
 -- The tracks play one after the other at each tick, so a system message is
--- moved to another one if needed to keep it
+-- moved to another one if that is needed to keep it
 -- - in order with the other system messages of its port
 -- - before what follows it, except for note offs
 -- - after what comes before it, except for notes, as far as the others allow
+-- The packets of a system exclusive message all stay in the track of the
+-- first one, and get its prefix.
 -- @param entries table Array of entries in order, with their routing
 -- @return table Array of the channel for each entry, -1 for the first track
 -- @local
 local function _split_by_channel(entries)
-  local tick
+  local packets = _find_packets(entries)
+  local channels = {}
+  for i, entry in ipairs(entries) do
+    if packets[i] then entry.prefix = entries[packets[i]].prefix end
+    local channel = entry.event.channel or entry.prefix or -1
+    channels[i] = channel <= 15 and channel or -1
+  end
 
   -- By port, the first track with something that follows at the same tick
-  local limits, first = {}, nil
+  local limits, first, tick = {}, nil, nil
   for i = #entries, 1, -1 do
     local entry = entries[i]
-    local event, port = entry.event, entry.port or 0
+    local event, port = entry.event, entry.port
     if entry.tick ~= tick then tick, first = entry.tick, {} end
-    limits[i] = first[port] or 15
+    limits[i] = first[port or 0] or 15
     local is_note_off = event.class == midi_event.NoteEndEvent
       or event.class == midi_event.NoteBeginEvent and event.velocity == 0
-    if event.channel and not is_note_off then
-      first[port] = math.min(limits[i], event.channel)
+    if event.channel and not is_note_off or packets[i] then
+      first[port] = math.min(limits[i], channels[i])
     end
   end
 
-  -- By port, the last track with something that comes before at the same tick
-  local channels, last = {}, nil
+  -- By port, the channels of what comes before at the same tick, and the
+  -- track of the last system message
+  local before, last = nil, nil
   tick = nil
   for i, entry in ipairs(entries) do
-    local event, port = entry.event, entry.port or 0
-    if entry.tick ~= tick then tick, last = entry.tick, {} end
-    local channel = event.channel or entry.prefix or -1
-    if channel > 15 then channel = -1 end
-    local before = last[port] or -1
+    local event, port = entry.event, entry.port
+    if entry.tick ~= tick then tick, before, last = entry.tick, {}, {} end
     if event.channel then
       if event.class ~= midi_event.NoteBeginEvent
           and event.class ~= midi_event.NoteEndEvent then
-        last[port] = math.max(channel, before)
+        before[port] = before[port] or {}
+        before[port][event.channel] = true
       end
-    elseif not midi_event.MetaEvent:__isinstance(event) then
-      channel = math.min(math.max(channel, before), limits[i])
-      last[port] = math.max(channel, before)
+    elseif port then  -- a system message
+      if not packets[i] then
+        local channel = math.max(channels[i], last[port] or -1)
+        for other = limits[i], channel + 1, -1 do
+          if before[port] and before[port][other] then
+            channel = other
+            break
+          end
+        end
+        channel = math.min(channel, limits[i])
+        -- Nothing in the first track would end the prefix.
+        if channel == -1 and channels[i] ~= -1 then entry.prefix = nil end
+        channels[i] = channel
+      end
+      last[port] = math.max(channels[i], last[port] or -1)
     end
-    channels[i] = channel
   end
   return channels
 end
@@ -793,9 +831,12 @@ Track = class 'Track' {
   -- exclusive events with a MIDI Channel Prefix go to the track of that
   -- channel, and each track is given the MIDI Port events it needs.
   --
-  -- System messages are kept in order. One that follows other events than
-  -- notes at the same tick goes to the track of the last of their channels,
-  -- or to an earlier one if something there has to come after it.
+  -- The tracks are played one after the other at each tick. A system message
+  -- goes to another track where it has to, so that its port still gets it in
+  -- order with other system messages, before what follows it, and if both
+  -- allow it, after the settings before it, such as program changes. This can
+  -- change its channel prefix. A system exclusive message that is split over
+  -- several events stays in the track of the first one.
   -- @return List A track with the events that have no channel, such as
   --   tempo and text, followed by one for each channel in use
   split_channels = function(self)
