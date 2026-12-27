@@ -56,4 +56,91 @@ describe('ControllerTests', function()
   end)
 end)
 
+describe('ControllerDecodingTests', function()
+  local Track = midi.Track
+  local function cc(time_delta, channel, number, value)
+    return midi.event.ControllerChangeEvent(
+      time_delta, channel, number, value)
+  end
+
+  local function track_of(...)
+    local track = Track()
+    for _, events in ipairs{...} do
+      for _, e in ipairs(events) do table.insert(track.events, e) end
+    end
+    return track
+  end
+
+  -- 'tick channel kind parameter=value' for each change
+  local function parameters(track)
+    local parts = {}
+    for i, change in ipairs(midi.parameter_changes(track)) do
+      parts[i] = string.format('%d %d %s %d=%d', change.tick, change.channel,
+        change.is_registered and 'rpn' or 'nrpn', change.parameter,
+        change.value)
+    end
+    return table.concat(parts, ', ')
+  end
+
+  local function controllers(track)
+    local parts = {}
+    for i, change in ipairs(midi.controller_14bit_changes(track)) do
+      parts[i] = string.format('%d %d %d=%d', change.tick, change.channel,
+        change.controller, change.value)
+    end
+    return table.concat(parts, ', ')
+  end
+
+  it('should read back what the builders make', function()
+    local track = track_of(
+      midi.rpn_events(5, 2, 0, 1539), midi.nrpn_events(10, 3, 16382, 16383),
+      midi.controller_14bit_events(10, 1, controller.pan, 8193))
+    expect(parameters(track))
+      .to.be_equal_to('5 2 rpn 0=1539, 15 3 nrpn 16382=16383')
+    expect(controllers(track)).to.be_equal_to('25 1 10=8193')
+  end)
+
+  it('should follow the selected parameter', function()
+    expect(parameters(track_of{
+      cc(0, 0, 6, 1),  -- nothing selected
+      cc(0, 0, 101, 0), cc(0, 0, 6, 1),  -- half selected
+      cc(0, 0, 100, 1), cc(1, 0, 6, 2), cc(1, 0, 38, 3), cc(1, 0, 38, 4),
+      cc(1, 0, 96, 0), cc(1, 0, 97, 0), cc(0, 0, 97, 0),
+      cc(1, 1, 6, 9),  -- another channel
+      cc(0, 0, 99, 1), cc(0, 0, 98, 2), cc(0, 0, 96, 0), cc(0, 0, 6, 5),
+      cc(0, 0, 101, 127), cc(0, 0, 100, 127), cc(0, 0, 6, 5),
+      cc(0, 0, 100, 1), cc(0, 0, 101, 0), cc(1, 0, 38, 7),
+      cc(0, 0, 121, 0), cc(0, 0, 6, 5),
+    })).to.be_equal_to('1 0 rpn 1=256, 2 0 rpn 1=259, 3 0 rpn 1=260, '
+      .. '4 0 rpn 1=261, 5 0 rpn 1=260, 5 0 rpn 1=259, 6 0 nrpn 130=640, '
+      .. '7 0 rpn 1=263')
+  end)
+
+  it('should keep the range when stepping', function()
+    expect(parameters(track_of(
+        {cc(0, 0, 101, 0), cc(0, 0, 100, 0), cc(0, 0, 6, 0),
+         cc(1, 0, 97, 0)}))).to.be_equal_to('0 0 rpn 0=0, 1 0 rpn 0=0')
+  end)
+
+  it('should combine the halves of controllers', function()
+    expect(controllers(track_of{
+      cc(0, 0, 7, 100), cc(0, 0, 10, 1), cc(0, 0, 39, 5), cc(5, 0, 39, 6),
+      cc(5, 0, 7, 1), cc(0, 0, 64, 127), cc(0, 0, 6, 1), cc(0, 0, 38, 1),
+    })).to.be_equal_to('0 0 7=12805, 0 0 10=128, 5 0 7=12806, 10 0 7=128')
+  end)
+
+  it('should keep ports apart', function()
+    local port = midi.event.PortChannelPrefixEvent
+    local track = track_of{
+      cc(0, 0, 101, 0), cc(0, 0, 100, 0), cc(0, 0, 7, 1),
+      port(0, 1), cc(0, 0, 6, 1), cc(0, 0, 39, 2),
+    }
+    expect(#midi.parameter_changes(track)).to.be_equal_to(0)
+    local changes = midi.controller_14bit_changes(track)
+    expect(changes[1].port).to.be_equal_to(0)
+    expect(changes[2].port).to.be_equal_to(1)
+    expect(changes[2].value).to.be_equal_to(2)
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)

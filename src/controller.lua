@@ -1,6 +1,6 @@
 --- MIDI Controller Module.
 -- Names the controller numbers and registered parameters of the MIDI
--- specification, and builds the event sequences that set 14-bit
+-- specification, and builds and reads the event sequences that set 14-bit
 -- controllers and (non-)registered parameters.
 --
 -- @module lua-midi.controller
@@ -16,10 +16,16 @@
 -- -- Set the pitch bend range of channel 0 to 12 semitones
 -- local events = midi.rpn_events(
 --   0, 0, midi.registered_parameter.pitch_bend_range, 12 * 128)
+--
+-- -- Read the parameters a track sets
+-- for _, change in ipairs(midi.parameter_changes(track)) do
+--   print(change.tick, change.channel, change.parameter, change.value)
+-- end
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
 local event = require 'lua-midi.event'
+local playback_state = require 'lua-midi.playback_state'
 local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
@@ -211,6 +217,110 @@ function controller_14bit_events(time_delta, channel, number, value)
     {number, rshift(value, 7)},
     {number + 32, band(value, 0x7F)},
   })
+end
+
+--- Iterate over the events of a track with their ticks and MIDI ports.
+-- @local
+local function _events_with_ports(track)
+  local next_event = track:absolute_events()
+  local port = 0
+  return function()
+    local tick, current = next_event()
+    if not tick then return nil end
+    if current.class == event.PortChannelPrefixEvent then
+      port = current:get_port() or port
+    end
+    return tick, current, port
+  end
+end
+
+--- Read the registered and non-registered parameters a track sets.
+-- The counterpart of `rpn_events` and `nrpn_events`. The two halves of a
+-- value sent at the same tick, high one first, make one change; otherwise
+-- each makes its own. A high half on its own sets the low half to 0. Data
+-- increment and decrement step the value by 1, and are left out if the
+-- track has not set the parameter before.
+-- @param track Track The track to read
+-- @return List Tables by tick, with the fields `tick`, `port` (0 unless
+--   the track has MIDI Port events), `channel`, `is_registered` (false for
+--   an NRPN), `parameter` and `value` (both 14-bit)
+function parameter_changes(track)
+  local changes = llx.List{}
+  local state = playback_state.new_parameter_state()
+  local pending = {}  -- by address, changes that lack their low half
+  for tick, current, port in _events_with_ports(track) do
+    local number = playback_state.controller_number(current)
+    if number then
+      local address = port * 16 + current.channel
+      local change = state:advance(current, port)
+      local previous = pending[address]
+      if change then
+        if number == 38 and previous and previous.tick == tick
+            and previous.parameter == change.parameter
+            and previous.is_registered == change.is_registered then
+          previous.value = change.value
+          pending[address] = nil
+        else
+          local entry = {
+            tick = tick,
+            port = port,
+            channel = current.channel,
+            is_registered = change.is_registered,
+            parameter = change.parameter,
+            value = change.value,
+          }
+          table.insert(changes, entry)
+          pending[address] = change.is_high and entry or nil
+        end
+      end
+    end
+  end
+  return changes
+end
+
+--- Read the changes of controllers 0-31 in a track as 14-bit values.
+-- The counterpart of `controller_14bit_events`. The two halves of a value
+-- sent at the same tick, high one first, make one change; otherwise each
+-- makes its own. A high half on its own sets the low half to 0, so a
+-- controller used with 7 bits gives multiples of 128. Data entry is left
+-- out; see `parameter_changes`.
+-- @param track Track The track to read
+-- @return List Tables by tick, with the fields `tick`, `port` (0 unless
+--   the track has MIDI Port events), `channel`, `controller` (0-31) and
+--   `value` (14-bit)
+function controller_14bit_changes(track)
+  local changes = llx.List{}
+  local values, pending = {}, {}
+  for tick, current, port in _events_with_ports(track) do
+    local number = playback_state.controller_number(current)
+    if number and number < 64 and number % 32 ~= 6 then
+      local is_high = number < 32
+      number = number % 32
+      local key = (port * 16 + current.channel) * 32 + number
+      local value = current.value * 128
+      if not is_high then
+        local old = values[key] or 0
+        value = old - old % 128 + current.value
+      end
+      values[key] = value
+      local previous = pending[key]
+      if not is_high and previous and previous.tick == tick then
+        previous.value = value
+        pending[key] = nil
+      else
+        local entry = {
+          tick = tick,
+          port = port,
+          channel = current.channel,
+          controller = number,
+          value = value,
+        }
+        table.insert(changes, entry)
+        pending[key] = is_high and entry or nil
+      end
+    end
+  end
+  return changes
 end
 
 return _M

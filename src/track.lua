@@ -23,6 +23,7 @@ local llx = require 'llx'
 local compat = require 'llx.compat'
 local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
+local playback_state = require 'lua-midi.playback_state'
 local validation = require 'lua-midi.validation'
 
 -- Names looked up in the module environment go through a function, which is
@@ -466,6 +467,130 @@ Track = class 'Track' {
       if not entry.is_dropped then table.insert(kept, entry) end
     end
     return Track.from_absolute(kept)
+  end,
+
+  --- Multiply the ticks of every event by a factor.
+  -- Absolute ticks are rounded, so errors do not add up. Events keep their
+  -- order, but notes shorter than half a new tick get a length of 0.
+  -- @function Track:scale_ticks
+  -- @param factor number Positive factor
+  -- @return Track A new track
+  scale_ticks = function(self, factor)
+    assert(type(factor) == 'number' and factor > 0 and factor < math.huge,
+      'Factor must be a positive number')
+    local entries = _entries(self)
+    for _, entry in ipairs(entries) do
+      entry.tick = math.floor(entry.tick * factor + 0.5)
+    end
+    return Track.from_absolute(entries)
+  end,
+
+  --- Cut out the part of a track between two ticks.
+  -- The part starts at tick 0 of the new track.
+  -- @function Track:slice
+  -- @param start number First tick to include
+  -- @param finish number|nil Tick to stop before (default: the end)
+  -- @param options table Optional settings:
+  --
+  --   * `notes`: `'cut'` (default) shortens notes that cross an edge to the
+  --     part inside, so a note sounding at the start is struck there;
+  --     `'drop'` leaves them out.
+  --   * `state`: unless false, the settings in effect at the start are
+  --     repeated there: tempo, time and key signature, track and instrument
+  --     name, and for each channel the program with its bank, controllers,
+  --     parameters (RPN and NRPN), pitch bend and channel pressure. System
+  --     exclusive messages are not repeated.
+  -- @return Track A new track
+  slice = function(self, start, finish, options)
+    return Track._slice_together({self}, start, finish, options)[1]
+  end,
+
+  --- Slice tracks that play together.
+  -- A setting made in several of them is repeated only once. Those of a
+  -- channel go to the first track that uses it.
+  -- @return List The new tracks
+  -- @local
+  _slice_together = function(tracks, start, finish, options)
+    options = options or {}
+    local notes = options.notes or 'cut'
+    assert(notes == 'cut' or notes == 'drop',
+      "The notes option must be 'cut' or 'drop'")
+    assert(type(start) == 'number' and start >= 0 and start % 1 == 0,
+      'Start must be a tick')
+    assert(finish == nil or type(finish) == 'number'
+      and finish >= start and finish % 1 == 0,
+      'Finish must be a tick that is not before the start')
+    finish = finish or math.huge
+
+    local track_entries, everything = {}, {}
+    for i, track in ipairs(tracks) do
+      track_entries[i] = _record_routing(_entries(track))
+      for _, entry in ipairs(track_entries[i]) do
+        entry.track = i
+        table.insert(everything, entry)
+      end
+    end
+
+    local parts = {}
+    for i = 1, #tracks do parts[i] = {} end
+    if options.state ~= false then
+      local in_effect =
+        playback_state.events_in_effect(_sorted(everything), start)
+      for _, entry in ipairs(in_effect) do
+        entry.tick = 0
+        table.insert(parts[entry.track], entry)
+      end
+    end
+
+    local sliced = llx.List{}
+    for i, entries in ipairs(track_entries) do
+      local length = #entries > 0 and entries[#entries].tick or 0
+      local extra = {}
+      for _, pair in ipairs(_pair_notes(entries)) do
+        local on, off = pair.on, pair.off
+        local note_start, note_end = on.tick, off and off.tick or length
+        local is_kept = start < finish and note_start < finish
+          and (note_end > start or note_start >= start)
+        if notes == 'drop'
+            and (note_start < start or note_end > finish) then
+          is_kept = false
+        end
+        on.is_kept = is_kept
+        on.tick = math.max(note_start, start)
+        if off then
+          off.is_kept = is_kept
+          off.tick = math.min(note_end, finish)
+        elseif is_kept and note_end > finish then
+          table.insert(extra, {
+            tick = finish,
+            port = on.port,
+            is_kept = true,
+            event = midi_event.NoteEndEvent(
+              0, on.event.channel, on.event.note_number, 0),
+          })
+        end
+      end
+      for _, entry in ipairs(extra) do table.insert(entries, entry) end
+
+      local part = parts[i]
+      for _, entry in ipairs(entries) do
+        local is_kept = entry.is_kept
+        if is_kept == nil then
+          is_kept = entry.tick >= start and entry.tick < finish
+        end
+        if is_kept then
+          entry.tick = entry.tick - start
+          table.insert(part, entry)
+        end
+      end
+      table.insert(part, {
+        tick = math.max(math.min(length, finish) - start, 0),
+        event = EndOfTrackEvent(0),
+      })
+      table.insert(sliced,
+        Track.from_absolute(_restore_routing(_sorted(part))))
+    end
+    return sliced
   end,
 
   --- Serialize track event data to a string buffer.

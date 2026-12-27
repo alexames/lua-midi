@@ -50,6 +50,16 @@ local is_violin = violin.new_program_number == midi.instrument.violin.value
 
 -- Edit; each of these returns a new file
 local edited = song:transpose(2):quantize(120):to_format_0()
+local finer = song:change_resolution(960)
+
+-- Cut out ticks 1920 to 3840. Notes are cut at the edges, and the tempo,
+-- programs and controllers in effect at the start are repeated there
+local part = song:slice(1920, 3840)
+
+-- Read RPN, NRPN and 14-bit controller sequences back
+for _, change in ipairs(midi.parameter_changes(song.tracks[1])) do
+  print(change.tick, change.channel, change.parameter, change.value)
+end
 
 -- Read damaged files, keeping what is readable
 local damaged = midi.MidiFile.read('damaged.mid', {lenient = true})
