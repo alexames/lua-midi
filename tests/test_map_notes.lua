@@ -43,6 +43,10 @@ describe('Changing notes', function()
     for i, note in ipairs(notes) do
       expect(note == expected[i]).to.be_true()
     end
+    -- Notes without a port are on port 0.
+    local on_port_0 =
+      Track{on(0, 0, 60, 1), program(0, 0, 5), off(5, 0, 60, 0), END(0)}
+    expect_mapped(on_port_0, function(note) note.port = nil end, on_port_0)
     -- A channel prefix without data has no effect, and other channel events
     -- end one as well.
     for _, other in ipairs{
@@ -183,6 +187,24 @@ describe('Changing notes', function()
       END(0)})
   end)
 
+  it('should end notes without length before others start', function()
+    expect_mapped(Track{
+      on(5, 0, 60, 1), on(0, 0, 62, 2), off(0, 0, 60, 7), off(5, 0, 62, 8),
+      END(0)}, function(note) note.note_number = 60 end, Track{
+      on(5, 0, 60, 1), off(0, 0, 60, 7), on(0, 0, 60, 2), off(5, 0, 60, 8),
+      END(0)})
+    -- Those that were together before can stay as they were, whatever has
+    -- ended already.
+    local function track(first)
+      return Track{
+        on(5, 0, first, 1), off(0, 0, first, 7), on(0, 0, 62, 2),
+        on(0, 0, 62, 3), program(0, 0, 5), off(0, 0, 62, 8), off(5, 0, 62, 9),
+        END(0)}
+    end
+    expect_mapped(track(60), function(note) note.note_number = 62 end,
+      track(62))
+  end)
+
   it('should end notes before all others that start', function()
     -- The second and the third one trade places, as that one now ends first.
     expect_mapped(Track{
@@ -306,6 +328,10 @@ describe('Changing notes', function()
   end)
 
   it('should not move notes that are in order', function()
+    local track = Track{
+      on(0, 0, 60, 1), off(5, 0, 60, 7), on(0, 0, 60, 2),
+      control(0, 0, 64, 127), off(0, 0, 60, 8), END(9)}
+    expect_mapped(track, function() end, track)
     -- A note without length ends after the program change.
     expect_mapped(Track{
       on(3, 0, 60, 1), program(0, 0, 5), off(0, 0, 60, 7), text(0, 'a'),

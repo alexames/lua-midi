@@ -726,19 +726,18 @@ end
 -- @local
 local function _is_arranged(group)
   local start, ending  -- the last note on and the last note off
-  local former_key  -- that of all note ons, or false if they differ
+  local count = 0  -- how many notes have started here and not ended yet
+  local former_key  -- that of these notes, or false if they differ
   for _, entry in ipairs(group) do
     if entry.is_start then
       if start and _is_note_before(entry, start) then return false end
-      local is_same = not start or entry.former_key == former_key
-      former_key = is_same and entry.former_key or false
-      start = entry
+      local is_same = count == 0 or entry.former_key == former_key
+      former_key = is_same and entry.former_key
+      start, count = entry, count + 1
     else
       if ending and _is_note_before(entry, ending) then return false end
-      local has_length = entry.start < entry.tick
-      if has_length and start and entry.former_key ~= former_key then
-        return false
-      end
+      if entry.start == entry.tick then count = count - 1 end
+      if count > 0 and entry.former_key ~= former_key then return false end
       ending = entry
     end
   end
@@ -1050,7 +1049,7 @@ Track = class 'Track' {
   -- notes come to share a tick, port, channel and number, those that end
   -- there do so before others start, and in an order that lets each keep its
   -- own note off, unless one lies within another; see `Track.from_notes`.
-  -- For that, notes that were there before can trade places.
+  -- For that, events of notes that were there before can change places.
   --
   -- Notes with `is_terminated` false have no note off if they last until the
   -- end of the track, which gets longer if a note needs it. Note offs without
