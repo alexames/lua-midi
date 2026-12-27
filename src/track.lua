@@ -229,6 +229,31 @@ local function _pair_notes(entries)
   return pairs_list
 end
 
+-- What `Track:transpose` does with note numbers that are out of range, by
+-- the name of the option. Nil leaves the note out.
+local OUT_OF_RANGE = {
+  error = function(note_number) validation.assert_note(note_number) end,
+  octave = function(note_number)
+    if note_number < 0 then return note_number % 12 end
+    return note_number - 12 * math.ceil((note_number - 127) / 12)
+  end,
+  clamp = function(note_number)
+    return math.max(0, math.min(note_number, 127))
+  end,
+  drop = function() return nil end,
+}
+
+--- Transpose a key signature given as a number of sharps or flats.
+-- @local
+local function _transpose_key(sharps_flats, semitones)
+  if semitones % 12 == 0 then return sharps_flats end
+  -- A semitone is 7 steps on the circle of 12 fifths.
+  local result = (sharps_flats + 7 * semitones + 5) % 12 - 5
+  -- 6 sharps and 6 flats are equivalent; keep to the kind there was.
+  if result == 6 and sharps_flats < 0 then return -6 end
+  return result
+end
+
 --- Assert that a value is a whole, non-negative number of ticks.
 -- @local
 local function _assert_ticks(ticks, name)
@@ -474,24 +499,64 @@ Track = class 'Track' {
   end,
 
   --- Transpose the notes of the track.
-  -- Key signature events are not changed.
   -- @function Track:transpose
   -- @param semitones number Semitones to move up, or down if negative
-  -- @param options table Optional settings. Channel 9 holds percussion in
-  --   General MIDI and is left alone unless `percussion = true`.
+  -- @param options table Optional settings:
+  --
+  --   * `percussion`: true to transpose channel 9 too, which holds percussion
+  --     in General MIDI.
+  --   * `out_of_range`: what to do with notes that would leave the range
+  --     0-127: `'error'` (default) raises an error, `'octave'` moves them
+  --     back by as many octaves as needed, `'clamp'` gives them the lowest or
+  --     highest number, and `'drop'` leaves them out. Moved notes can overlap
+  --     others of the same pitch; see `Track.from_notes`. Without the notes
+  --     that are left out, a MIDI Channel Prefix may last until later text.
+  --   * `key_signatures`: true to transpose key signature events as well. Of
+  --     two equivalent keys, the one with fewer sharps or flats is used. Keys
+  --     with 6 stay sharp or flat, and whole octaves change nothing.
   -- @return Track A new track
-  -- @raise error if a note would leave the range 0-127
+  -- @raise error if a note would leave the range 0-127, by default
   transpose = function(self, semitones, options)
+    options = options or {}
+    assert(type(semitones) == 'number' and semitones % 1 == 0
+      and semitones >= -0xFFFF and semitones <= 0xFFFF,
+      'Semitones must be a whole number within 65535')
+    local out_of_range = options.out_of_range or 'error'
+    assert(OUT_OF_RANGE[out_of_range],
+      "out_of_range must be 'error', 'octave', 'clamp' or 'drop'")
+
     local track = self:clone()
-    for _, event in ipairs(track.events) do
-      if event.note_number
-          and (event.channel ~= 9 or options and options.percussion) then
+    local entries, is_any_dropped = _record_routing(_entries(track)), false
+    for _, entry in ipairs(entries) do
+      local event = entry.event
+      if event.note_number and (event.channel ~= 9 or options.percussion) then
         local note_number = event.note_number + semitones
-        validation.assert_note(note_number)
-        event.note_number = note_number
+        if note_number < 0 or note_number > 127 then
+          note_number = OUT_OF_RANGE[out_of_range](note_number)
+        end
+        if note_number then
+          event.note_number = note_number
+        else
+          entry.is_dropped, is_any_dropped = true, true
+        end
+      elseif options.key_signatures
+          and event.class == midi_event.KeySignatureEvent then
+        event.sharps_flats = _transpose_key(event.sharps_flats, semitones)
       end
     end
-    return track
+    if not is_any_dropped then return track end
+
+    local kept = {}
+    for _, entry in ipairs(entries) do
+      -- Prefix events are added again below where they are needed.
+      if not entry.is_dropped
+          and entry.event.class ~= midi_event.PrefixAssignmentEvent then
+        table.insert(kept, entry)
+      end
+    end
+    table.insert(kept,
+      {tick = self:get_length(), event = EndOfTrackEvent(0)})
+    return Track.from_absolute(_restore_routing(kept))
   end,
 
   --- Move the notes of the track towards a grid.

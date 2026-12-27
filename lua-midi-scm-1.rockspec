@@ -46,6 +46,7 @@ build = {
       ["lua-midi.measure_map"] = "src/measure_map.lua",
       ["lua-midi.message"] = "src/message.lua",
       ["lua-midi.midi_file"] = "src/midi_file.lua",
+      ["lua-midi.pitch"] = "src/pitch.lua",
       ["lua-midi.playback_state"] = "src/playback_state.lua",
       ["lua-midi.sysex"] = "src/sysex.lua",
       ["lua-midi.tempo_map"] = "src/tempo_map.lua",
