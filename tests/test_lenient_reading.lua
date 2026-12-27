@@ -214,8 +214,11 @@ describe('More tracks than the header declares', function()
         :match('^Expected 1 tracks, ignored (%d+) more$'))
     end
     for length = 0, 17 do
-      expect(count(length, 'ab', chunk(body))).to.be_equal_to(1)
-      expect(count(length, 'ab', chunk(body), '\0\0')).to.be_equal_to(1)
+      for zeros = 0, 3 do  -- as padding
+        local track = chunk(body .. string.rep('\0', zeros))
+        expect(count(length, 'ab', track)).to.be_equal_to(1)
+        expect(count(length, 'ab', track, '\0\0')).to.be_equal_to(1)
+      end
       expect(count(length, 'ab', chunk(body), chunk(body), chunk(body)))
         .to.be_equal_to(3)
     end
@@ -243,9 +246,14 @@ describe('More tracks than the header declares', function()
     end
     expect(#expect_tracks(
       file(1, chunk(body), 'XFIH\0\0\0\0', other), whole)).to.be_equal_to(0)
-    -- These would end after the chunk, but not with an End of Track event.
+    -- These would end after the chunk, but not with an End of Track event
+    -- that does, or after the data.
     for _, rest in ipairs{
       uint32(8) .. 'MTrk' .. uint32(9) .. '\r', uint32(6) .. 'MTrk\0\0\0\0',
+      uint32(16) .. 'MTrk' .. uint32(9) .. END_BYTES .. END_BYTES .. '\0\0\0',
+      uint32(8) .. 'MTrk' .. uint32(6) .. END_BYTES,
+      uint32(8) .. 'MTrk' .. uint32(5) .. END_BYTES .. '\1',
+      uint32(8) .. 'MTrk' .. uint32(3) .. string.sub(END_BYTES, 1, 3),
     } do
       expect(#expect_tracks(file(1, chunk(body), 'XFKM' .. rest), whole))
         .to.be_equal_to(0)

@@ -488,8 +488,11 @@ local function _find_track_after(data, start, finish)
   local track = _find_track(data, start)
   while track and track < finish do
     local track_end = track + 8 + _uint32_at(data, track + 4)
-    if track_end > finish
-        and string.sub(data, track_end - 3, track_end - 1) == '\255\47\0' then
+    -- The event has to end after the chunk; up to three zeros may pad it.
+    local ending = string.sub(
+      data, math.max(track_end - 6, finish - 2), track_end - 1)
+    if track_end <= #data + 1
+        and string.find(ending, '\255\47[^\1-\255]+$') then
       break
     end
     track = _find_track(data, track + 4)
