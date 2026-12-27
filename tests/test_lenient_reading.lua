@@ -24,9 +24,13 @@ local function chunk(data, length)
   return 'MTrk' .. uint32(length or #data) .. data
 end
 
+local function file_of_format(format, count, ...)
+  return 'MThd\0\0\0\6\0' .. string.char(format) .. '\0'
+    .. string.char(count) .. '\0\96' .. table.concat({...})
+end
+
 local function file(count, ...)
-  return 'MThd\0\0\0\6\0\1\0' .. string.char(count) .. '\0\96'
-    .. table.concat({...})
+  return file_of_format(1, count, ...)
 end
 
 local function riff(data)
@@ -47,16 +51,263 @@ local function expect_tracks(data, ...)
 end
 
 describe('Bytes after End of Track', function()
+  local function read_with(rest)
+    local data = file(2, chunk(NOTE .. END_BYTES .. rest),
+      chunk(NOTE .. END_BYTES))
+    local strict, warnings = MidiFile.from_bytes(data)
+    expect(#strict.tracks).to.be_equal_to(2)
+    expect(strict.tracks[1] == whole).to.be_true()
+    expect(strict.tracks[2] == whole).to.be_true()
+    expect(warnings).to.be_nil()
+    return data, expect_tracks(data, whole, whole)
+  end
+
   it('should be ignored', function()
-    for _, padding in ipairs{'\0', '\0\0', '\0\0\0', '\0\0\0\0\0\0', NOTE} do
-      local data = file(2, chunk(NOTE .. END_BYTES .. padding),
-        chunk(NOTE .. END_BYTES))
-      local strict, warnings = MidiFile.from_bytes(data)
-      expect(#strict.tracks).to.be_equal_to(2)
-      expect(strict.tracks[1] == whole).to.be_true()
-      expect(strict.tracks[2] == whole).to.be_true()
-      expect(warnings).to.be_nil()
-      expect(#expect_tracks(data, whole, whole)).to.be_equal_to(0)
+    for _, padding in ipairs{'\0', '\0\0', '\0\0\0', '\0\0\0\0\0\0'} do
+      local _, warnings = read_with(padding)
+      expect(#warnings).to.be_equal_to(0)
+    end
+  end)
+
+  it('should give a warning if they are not padding', function()
+    for _, rest in ipairs{NOTE, '\0\0\1', '\255'} do
+      local data, warnings = read_with(rest)
+      expect(#warnings).to.be_equal_to(1)
+      expect(warnings[1].track).to.be_equal_to(1)
+      expect(warnings[1].message)
+        .to.be_equal_to('Ignored data after the End of Track event')
+      -- Also if another track is damaged
+      warnings = expect_tracks(data:sub(1, -5), whole, Track{on(0, 0, 60, 1)})
+      expect(#warnings).to.be_equal_to(2)
+      expect(warnings[1].track).to.be_equal_to(1)
+      expect(warnings[2].track).to.be_equal_to(2)
+    end
+  end)
+
+  it('should not be confused with the data of that event', function()
+    local data = file(1, chunk(NOTE .. '\0\255\47\1\7'))
+    expect(#select(2, MidiFile.from_bytes(data, LENIENT))).to.be_equal_to(0)
+  end)
+
+  it('should give a warning if the length is wrong too', function()
+    local sound = chunk(NOTE .. END_BYTES)
+    local extended = NOTE .. END_BYTES .. '\0\0' .. NOTE
+    local function expect_ignored(data, ...)
+      local warnings = expect_tracks(data, ...)
+      expect(#warnings).to.be_equal_to(2)
+      expect(warnings[1].track).to.be_equal_to(1)
+      expect(warnings[1].message).to.be_equal_to('Track has a wrong length')
+      expect(warnings[2].track).to.be_equal_to(1)
+      expect(warnings[2].message)
+        .to.be_equal_to('Ignored data after the End of Track event')
+    end
+    expect_ignored(file(1, chunk(extended)):sub(1, -2), whole)
+    expect_ignored(file(1, chunk(NOTE .. END_BYTES .. '\1', 0xFFFFFFFF)), whole)
+    expect_ignored(file(1, chunk(extended, 0xFFFFFFFF)), whole)
+    for _, length in ipairs{0, 4, 0xFFFFFFFF} do
+      expect_ignored(file(2, chunk(extended, length), sound), whole, whole)
+    end
+    local warnings = expect_tracks(file(2, chunk(extended, 4)), whole)
+    expect(#warnings).to.be_equal_to(3)
+    expect(warnings[2].message)
+      .to.be_equal_to('Ignored data after the End of Track event')
+    -- Zeros are only padding, and what follows a track may be of any kind.
+    local padded = NOTE .. END_BYTES .. '\0\0'
+    local short = chunk(NOTE .. END_BYTES, 4)
+    for _, result in ipairs{
+      expect_tracks(file(1, chunk(padded, 0xFFFFFFFF)), whole),
+      expect_tracks(file(1, chunk(padded, 11)):sub(1, -2), whole),
+      expect_tracks(file(1, short, NOTE), whole),
+      expect_tracks(file(2, chunk(padded, 4), sound), whole, whole),
+      expect_tracks(file(2, short, 'XFIH\0\0\0\1a', sound), whole, whole),
+    } do
+      expect(#result).to.be_equal_to(1)
+      expect(result[1].message).to.be_equal_to('Track has a wrong length')
+    end
+  end)
+
+  it('should be ignored if another track is damaged', function()
+    local damaged = chunk(NOTE .. END_BYTES, 4)
+    local padded = chunk(NOTE .. END_BYTES .. '\0\0')
+    local other = 'XFKM' .. uint32(16) .. chunk(NOTE .. END_BYTES)
+    for _, warnings in ipairs{
+      expect_tracks(file(2, damaged, padded), whole, whole),
+      expect_tracks(file(2, damaged, padded, other), whole, whole),
+      expect_tracks(file(3, damaged, padded, chunk(NOTE .. END_BYTES)),
+        whole, whole, whole),
+    } do
+      expect(#warnings).to.be_equal_to(1)
+      expect(warnings[1].message).to.be_equal_to('Track has a wrong length')
+    end
+  end)
+end)
+
+describe('More tracks than the header declares', function()
+  it('should be ignored with a warning', function()
+    local body = NOTE .. END_BYTES
+    for _, first in ipairs{chunk(body), chunk(body, 4), chunk(body, 900)} do
+      local data = file(1, first, chunk(body), 'XFIH\0\0\0\1a', chunk(body))
+      local warnings = expect_tracks(data, whole)
+      expect(warnings[#warnings].track).to.be_nil()
+      expect(warnings[#warnings].message)
+        .to.be_equal_to('Expected 1 tracks, ignored 2 more')
+    end
+    local warnings = expect_tracks(file(0, chunk(body)))
+    expect(#warnings).to.be_equal_to(1)
+    expect(warnings[1].message)
+      .to.be_equal_to('Expected 0 tracks, ignored 1 more')
+  end)
+
+  it('should be counted whatever the lengths are', function()
+    local body = NOTE .. END_BYTES
+    local function expect_ignored(count, ...)
+      local warnings = expect_tracks(file(1, ...), whole)
+      expect(warnings[#warnings].message)
+        .to.be_equal_to('Expected 1 tracks, ignored ' .. count .. ' more')
+      return #warnings
+    end
+    -- The first track seems to end within the others, or after them.
+    for _, length in ipairs{0, 4, 11, 16, 24, 40, 900, 0xFFFFFFFF} do
+      expect(expect_ignored(
+        2, chunk(body, length), chunk(body), chunk(body))).to.be_equal_to(2)
+    end
+    for _, length in ipairs{0, 4, 900, 0xFFFFFFFF} do
+      expect(expect_ignored(
+        2, chunk(body), chunk(body, length), chunk(body))).to.be_equal_to(1)
+      expect(expect_ignored(
+        2, chunk(body), chunk(body), chunk(body, length))).to.be_equal_to(1)
+    end
+    local other = 'XFKM' .. uint32(8 + #body) .. chunk(body)
+    expect(expect_ignored(1, chunk(body), chunk(body), other))
+      .to.be_equal_to(1)
+    for _, junk in ipairs{
+      '\1\2', '\1\2\3\4\0\0\0\1', '\1\2\3\4\0\0\0\16', 'XFIH\0\0\4\0',
+    } do
+      expect(expect_ignored(1, chunk(body), junk, chunk(body)))
+        .to.be_equal_to(1)
+    end
+    -- Here the length is beyond the data of a track that cannot be read.
+    local unreadable = file(1, chunk('\0\60\1' .. body, 900), chunk(body))
+    local warnings = expect_tracks(unreadable, Track{})
+    expect(#warnings).to.be_equal_to(2)
+    expect(warnings[2].message)
+      .to.be_equal_to('Expected 1 tracks, ignored 1 more')
+    -- The text looks like a track.
+    warnings =
+      expect_tracks(file(0, chunk('\0\255\1\8MTrk\0\0\0\0' .. END_BYTES)))
+    expect(#warnings).to.be_equal_to(1)
+    expect(warnings[1].message)
+      .to.be_equal_to('Expected 0 tracks, ignored 1 more')
+    -- There is no track without a length.
+    expect(#expect_tracks(file(1, chunk(body), 'MTrk'), whole))
+      .to.be_equal_to(0)
+  end)
+
+  it('should be found after chunks of other types with wrong lengths',
+  function()
+    local body = NOTE .. END_BYTES
+    local function count(length, data, ...)
+      local warnings = expect_tracks(
+        file(1, chunk(body), 'XFIH' .. uint32(length) .. data, ...), whole)
+      expect(#warnings).to.be_equal_to(1)
+      return tonumber(warnings[1].message
+        :match('^Expected 1 tracks, ignored (%d+) more$'))
+    end
+    for length = 0, 17 do
+      for zeros = 0, 3 do  -- as padding
+        local track = chunk(body .. string.rep('\0', zeros))
+        expect(count(length, 'ab', track)).to.be_equal_to(1)
+        expect(count(length, 'ab', track, '\0\0')).to.be_equal_to(1)
+      end
+      expect(count(length, 'ab', chunk(body), chunk(body), chunk(body)))
+        .to.be_equal_to(3)
+    end
+    expect(count(2, 'a', chunk(body))).to.be_equal_to(1)
+    expect(count(1, '', chunk(body))).to.be_equal_to(1)
+    expect(count(1, 'a\1', chunk(body, 900))).to.be_equal_to(1)
+    -- What looks like the start of a track, but is not
+    expect(count(4, 'MTrk\0', chunk(body))).to.be_equal_to(1)
+    expect(count(9, 'MTrk\0\0\0\0', chunk(body))).to.be_equal_to(1)
+    -- Whole tracks within a chunk are part of its data.
+    for length = 18, 33 do
+      expect(count(length, 'ab', chunk(body), chunk(body), chunk(body)))
+        .to.be_equal_to(2)
+    end
+    expect(count(33, 'a' .. chunk(body) .. chunk(body), '\1', chunk(body)))
+      .to.be_equal_to(1)
+  end)
+
+  it('should not be mistaken for the data of other chunks', function()
+    local body = NOTE .. END_BYTES
+    local other = 'XFKM' .. uint32(8 + #body) .. chunk(body)
+    for _, rest in ipairs{'', '\r', 'FNRc\0\0\0\2a'} do
+      expect(#expect_tracks(file(1, chunk(body), other, rest), whole))
+        .to.be_equal_to(0)
+    end
+    expect(#expect_tracks(
+      file(1, chunk(body), 'XFIH\0\0\0\0', other), whole)).to.be_equal_to(0)
+    -- These would end after the chunk, but not with an End of Track event
+    -- that does, or after the data.
+    for _, rest in ipairs{
+      uint32(8) .. 'MTrk' .. uint32(9) .. '\r', uint32(6) .. 'MTrk\0\0\0\0',
+      uint32(16) .. 'MTrk' .. uint32(9) .. END_BYTES .. END_BYTES .. '\0\0\0',
+      uint32(8) .. 'MTrk' .. uint32(6) .. END_BYTES,
+      uint32(8) .. 'MTrk' .. uint32(5) .. END_BYTES .. '\1',
+      uint32(8) .. 'MTrk' .. uint32(3) .. string.sub(END_BYTES, 1, 3),
+    } do
+      expect(#expect_tracks(file(1, chunk(body), 'XFKM' .. rest), whole))
+        .to.be_equal_to(0)
+    end
+    -- Also if the track ends at an unreadable event
+    expect(#expect_tracks(file(1, chunk('\0\60\1' .. body), other), Track{}))
+      .to.be_equal_to(1)
+    local warnings = expect_tracks(file(2, chunk(body), other), whole)
+    expect(#warnings).to.be_equal_to(1)
+    expect(warnings[1].message).to.be_equal_to('Expected 2 tracks, found 1')
+  end)
+end)
+
+describe('A format that does not fit the tracks', function()
+  local body = chunk(NOTE .. END_BYTES)
+
+  it('should be read as 1', function()
+    for _, case in ipairs{
+      {file_of_format(0, 2, body, body), 2, 'Format 0 requires exactly 1 '
+        .. 'track, but has 2 track(s)'},
+      {file_of_format(0, 0), 0, 'Format 0 requires exactly 1 track, but '
+        .. 'has 0 track(s)'},
+      {file_of_format(7, 1, body), 1,
+        'Invalid format number: 7 (must be 0, 1, or 2)'},
+    } do
+      local result, warnings = MidiFile.from_bytes(case[1], LENIENT)
+      expect(result.format).to.be_equal_to(1)
+      expect(#result.tracks).to.be_equal_to(case[2])
+      expect(#warnings).to.be_equal_to(1)
+      expect(warnings[1].track).to.be_nil()
+      expect(warnings[1].message)
+        .to.be_equal_to('Read as format 1: ' .. case[3])
+      expect(MidiFile.from_bytes(result:__tobytes()) == result).to.be_true()
+    end
+  end)
+
+  it('should be kept if it fits', function()
+    for _, data in ipairs{
+      file_of_format(0, 1, body), file_of_format(2, 2, body, body),
+      file_of_format(2, 0),
+    } do
+      local result, warnings = MidiFile.from_bytes(data, LENIENT)
+      expect(#warnings).to.be_equal_to(0)
+      expect(result == MidiFile.from_bytes(data)).to.be_true()
+    end
+  end)
+end)
+
+describe('RIFF files in RIFF files', function()
+  it('should be rejected', function()
+    local data = riff(file(1, chunk(NOTE .. END_BYTES)))
+    expect_tracks(data, whole)
+    for _, options in ipairs{{}, LENIENT} do
+      expect(pcall(MidiFile.from_bytes, riff(data), options)).to.be_false()
     end
   end)
 end)
@@ -104,8 +355,10 @@ describe('Wrong track lengths', function()
   end)
 
   it('should ignore what follows the last track', function()
-    expect(#expect_tracks(file(1, chunk(body), '\1\2MTrk\0\0\0\0'), whole))
+    expect(#expect_tracks(file(1, chunk(body), '\1\2MTr'), whole))
       .to.be_equal_to(0)
+    expect(#expect_tracks(file(1, chunk(body), '\1\2MTrk\0\0\0\0'), whole))
+      .to.be_equal_to(1)
     expect(#expect_tracks(file(1, chunk(NOTE), '\1\2\3'),
       Track{on(0, 0, 60, 1)})).to.be_equal_to(1)
   end)
@@ -150,13 +403,13 @@ describe('Wrong track lengths', function()
   end)
 
   it('should not search the data of a sound file for tracks', function()
-    for _, data in ipairs{
+    for i, data in ipairs{
       file(1, chunk('\0\144MTrk\0\0\60\1' .. END_BYTES)),
       file(2, chunk(body .. '\0\255\1\5MTrk\0'), chunk(body)),
     } do
       local result, warnings = MidiFile.from_bytes(data, LENIENT)
       expect(result == MidiFile.from_bytes(data)).to.be_true()
-      expect(#warnings).to.be_equal_to(0)
+      expect(#warnings).to.be_equal_to(i - 1)  -- text after the end
     end
   end)
 
@@ -237,6 +490,20 @@ describe('Reading a damaged file by name', function()
 end)
 
 describe('Warnings', function()
+  it('should tell about data between the tracks', function()
+    local body = NOTE .. END_BYTES
+    local warnings = expect_tracks(file(2, chunk(body), 'junk'), whole)
+    expect(#warnings).to.be_equal_to(2)
+    expect(warnings[1].message)
+      .to.be_equal_to('Skipped data that is not a chunk')
+    expect(warnings[2].message).to.be_equal_to('Expected 2 tracks, found 1')
+    -- The type of a chunk can hold any printable characters.
+    warnings = expect_tracks(
+      file(2, chunk(body), 'a b \0\0\0\1x', chunk(body, 4)), whole, whole)
+    expect(#warnings).to.be_equal_to(1)
+    expect(warnings[1].message).to.be_equal_to('Track has a wrong length')
+  end)
+
   it('should tell about data before the first track', function()
     for _, junk in ipairs{'\1\2', 'XFIH\1\0\0\0'} do
       local warnings =
@@ -249,22 +516,37 @@ describe('Warnings', function()
 
   it('should tell what was repaired', function()
     local data = file(3,
-      chunk('\0\144\60\200' .. '\0\255\81\1\1' .. '\0\249' .. END_BYTES),
+      chunk('\0\144\60\200' .. '\0\255\81\1\1' .. '\0\249'
+        .. '\0\243\129' .. '\0\255\89\4\0\0\1\2' .. '\0\255\89\3\8\0\1'
+        .. END_BYTES),
       chunk(NOTE .. '\0\144'))
-    local _, warnings = MidiFile.from_bytes(data, LENIENT)
+    local result, warnings = MidiFile.from_bytes(data, LENIENT)
     local lines = {}
     for i, warning in ipairs(warnings) do
       lines[i] = tostring(warning.track) .. ' ' .. warning.message
     end
-    expect(#lines).to.be_equal_to(5)
+    expect(#lines).to.be_equal_to(8)
     expect(lines[1]).to.be_equal_to('1 Data byte 0xC8 was read as 127')
-    expect(lines[2]).to.be_equal_to('1 Meta event 0x51 has invalid data')
+    expect(lines[2]).to.be_equal_to('1 Meta event 0x51 was read as empty '
+      .. 'text: SetTempoEvent expects 0 or 3 data bytes, got 1')
     expect(lines[3]).to.be_equal_to(
       '1 Undefined status byte 0xF9 was kept as an escape')
-    expect(lines[4]:find(
+    expect(lines[4]).to.be_equal_to('1 Data byte 0x81 was read as 127')
+    expect(lines[5]).to.be_equal_to(
+      '1 Meta event 0x59 was read without its last 2 bytes')
+    expect(lines[6]:find(
+      '^1 Meta event 0x59 was read as empty text: %u') ~= nil).to.be_true()
+    expect(lines[7]:find(
       '^2 Track ends at an unreadable event: Unexpected end') ~= nil)
       .to.be_true()
-    expect(lines[5]).to.be_equal_to('nil Expected 3 tracks, found 2')
+    expect(lines[8]).to.be_equal_to('nil Expected 3 tracks, found 2')
+
+    -- What was repaired can be written and read without being lenient.
+    local repaired = MidiFile.from_bytes(result:__tobytes())
+    expect(#repaired.tracks).to.be_equal_to(2)
+    expect(repaired.tracks[1] == result.tracks[1]).to.be_true()
+    expect(#select(2, MidiFile.from_bytes(result:__tobytes(), LENIENT)))
+      .to.be_equal_to(0)
   end)
 end)
 

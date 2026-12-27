@@ -202,6 +202,15 @@ local function _find_track(data, position)
   end
 end
 
+--- Whether a position of the data looks like the start of a chunk, or is the
+-- one after the end of the data.
+-- @local
+local function _is_chunk(data, position)
+  return position == #data + 1
+    or _uint32_at(data, position + 4) ~= nil
+      and string.find(data, '^[ -~][ -~][ -~][ -~]', position) ~= nil
+end
+
 --- Create a function that follows chunks from a position to the next track.
 -- It returns the position of the track, or the one after the end of the
 -- data; nil if the position does not hold a chunk that fits the data.
@@ -223,18 +232,33 @@ local function _chunk_follower(data)
         result = position
         break
       end
-      local length = _uint32_at(data, position + 4)
-      if not length
-          or not string.find(data, '^[ -~][ -~][ -~][ -~]', position) then
+      if not _is_chunk(data, position) then
         result = false
         break
       end
-      position = position + 8 + length
+      position = position + 8 + _uint32_at(data, position + 4)
     end
     for _, visited_position in ipairs(visited) do
       results[visited_position] = result
     end
     return result or nil
+  end
+end
+
+--- Warn about data after the End of Track event of a track, other than zeros
+-- that pad its chunk.
+-- @param data string Everything after the header chunk
+-- @param position number The position after the event
+-- @param finish number The position after the chunk, or after what is left
+--   of it
+-- @param index number The index of the track
+-- @param warnings table Array to add to
+-- @local
+local function _check_padding(data, position, finish, index, warnings)
+  local found = string.find(data, '[\1-\255]', position)
+  if found and found < finish then
+    table.insert(warnings, {
+      track = index, message = 'Ignored data after the End of Track event'})
   end
 end
 
@@ -245,6 +269,7 @@ end
 -- @param warnings table Array to add to
 -- @return List|nil The tracks, or nil if the chunks do not fit the data or
 --   a track does not lead to an End of Track event
+-- @return number|nil The position from which to look for more tracks
 -- @local
 local function _read_declared_tracks(data, tracks_count, options, warnings)
   local tracks = llx.List{}
@@ -255,7 +280,7 @@ local function _read_declared_tracks(data, tracks_count, options, warnings)
     if not length or start + length > #data + 1 then return nil end
     if string.sub(data, position, position + 3) == 'MTrk' then
       local index = #tracks + 1
-      local track = midi_track.Track._read_events(
+      local track, offset = midi_track.Track._read_events(
         midi_io.string_reader(data, start - 1, start - 1 + length), options, {
           warn = function(message)
             table.insert(warnings, {track = index, message = message})
@@ -265,11 +290,17 @@ local function _read_declared_tracks(data, tracks_count, options, warnings)
       if not last or last.class ~= midi_event.EndOfTrackEvent then
         return nil
       end
+      _check_padding(data, offset + 1, start + length, index, warnings)
       table.insert(tracks, track)
+      if #tracks == tracks_count then
+        -- A length that is too long can hide other tracks.
+        local hidden = _find_track(data, offset + 1)
+        if hidden and hidden < start + length then return tracks, hidden end
+      end
     end
     position = start + length
   end
-  return tracks
+  return tracks, position
 end
 
 --- Whether four bytes could be the type of a chunk rather than events.
@@ -286,9 +317,11 @@ end
 -- where that agrees with what is found. The parameters are those of
 -- `_read_declared_tracks`.
 -- @return List The tracks
+-- @return number The position from which to look for more tracks
 -- @local
 local function _recover_tracks(data, tracks_count, options, warnings)
   local tracks = llx.List{}
+  local finish = 1  -- the position from which to look for more tracks
   local follow_chunks = _chunk_follower(data)
 
   local function warn(message, index)
@@ -385,15 +418,16 @@ local function _recover_tracks(data, tracks_count, options, warnings)
       end
     end
     local after = offset + 1
+    finish = after
 
     if problem then
       warn('Track ends at an unreadable event: ' .. problem, index)
-      if is_last then return nil end
       -- A length that is too long can hide other tracks.
       local hidden = find_track(after)
       if is_followed
           and not (hidden and hidden < declared and is_followed_track(hidden))
       then
+        finish = declared
         return follow_chunks(declared)
       end
       return hidden
@@ -403,6 +437,8 @@ local function _recover_tracks(data, tracks_count, options, warnings)
       -- What is left should be padding.
       local hidden = find_track(after)
       if not hidden or hidden >= declared then
+        _check_padding(data, after, declared, index, warnings)
+        finish = declared
         if is_last then return nil end
         return next_track(declared)
       end
@@ -416,8 +452,13 @@ local function _recover_tracks(data, tracks_count, options, warnings)
       return next_track(declared)
     end
     warn('Track has a wrong length', index)
-    if is_last then return nil end
-    return follow_chunks(after) or find_track(after)
+    local following = follow_chunks(after)
+    if not following then
+      following = find_track(after)
+      _check_padding(data, after,
+        following or (is_last and declared or math.huge), index, warnings)
+    end
+    return following
   end
 
   local position = tracks_count > 0 and next_track(1) or nil
@@ -431,7 +472,59 @@ local function _recover_tracks(data, tracks_count, options, warnings)
     warn(compat.format(
       'Expected %d tracks, found %d', tracks_count, #tracks))
   end
-  return tracks
+  return tracks, finish
+end
+
+--- Find the track after a chunk whose length is wrong.
+-- If it is too long, that is a track that starts within the chunk and ends
+-- after it, with an End of Track event. Other tracks within the chunk are
+-- part of its data.
+-- @param data string Everything after the header chunk
+-- @param start number The position of the data of the chunk
+-- @param finish number The position after the chunk according to its length
+-- @return number|nil The position of the track, or nil if there is none
+-- @local
+local function _find_track_after(data, start, finish)
+  local track = _find_track(data, start)
+  while track and track < finish do
+    local track_end = track + 8 + _uint32_at(data, track + 4)
+    -- The event has to end after the chunk; up to three zeros may pad it.
+    local ending = string.sub(
+      data, math.max(track_end - 6, finish - 2), track_end - 1)
+    if track_end <= #data + 1
+        and string.find(ending, '\255\47[^\1-\255]+$') then
+      break
+    end
+    track = _find_track(data, track + 4)
+  end
+  return track
+end
+
+--- Count the tracks from a position on.
+-- Those in the data of other chunks do not count.
+-- @param data string Everything after the header chunk
+-- @param position number The position to start at
+-- @return number The number of tracks
+-- @local
+local function _count_tracks(data, position)
+  local count = 0
+  while position do
+    local length = _uint32_at(data, position + 4)
+    if not length then break end
+    local after = position + 8 + length
+    if string.sub(data, position, position + 3) == 'MTrk' then
+      count = count + 1
+      if not _is_chunk(data, after) then
+        after = _find_track(data, position + 8)
+      end
+    elseif not _is_chunk(data, position) or after > #data + 1 then
+      after = _find_track(data, position)
+    elseif not _is_chunk(data, after) then
+      after = _find_track_after(data, position + 8, after)
+    end
+    position = after
+  end
+  return count
 end
 
 --- List the events a file needs at its start when it follows another.
@@ -1050,7 +1143,8 @@ MidiFile = class 'MidiFile' {
   _read_file = function(file, options)
     local file_type = file:read(4)
     if file_type == 'RIFF' then
-      return MidiFile.from_bytes(_read_riff(file, options), options)
+      file = midi_io.string_reader(_read_riff(file, options))
+      file_type = file:read(4)
     end
     assert(file_type == 'MThd', 'Invalid MIDI file header')
     local midi_file = MidiFile()
@@ -1072,13 +1166,26 @@ MidiFile = class 'MidiFile' {
     if options and options.lenient then
       local data = midi_io.readAvailable(file, math.huge)
       local warnings = {}
-      local tracks =
+      local tracks, finish =
         _read_declared_tracks(data, tracks_count, options, warnings)
       if not tracks then
         warnings = {}
-        tracks = _recover_tracks(data, tracks_count, options, warnings)
+        tracks, finish =
+          _recover_tracks(data, tracks_count, options, warnings)
+      end
+      if #tracks == tracks_count then
+        local ignored = _count_tracks(data, finish)
+        if ignored > 0 then
+          table.insert(warnings, {message = compat.format(
+            'Expected %d tracks, ignored %d more', tracks_count, ignored)})
+        end
       end
       midi_file.tracks = tracks
+      local is_valid, problem = midi_file:validate_format()
+      if not is_valid then
+        table.insert(warnings, {message = 'Read as format 1: ' .. problem})
+        midi_file.format = 1
+      end
       return midi_file, warnings
     end
 
@@ -1101,21 +1208,32 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Read a MidiFile from a filename or file handle.
-  -- RIFF MIDI (.rmi) files are read as well; only their MIDI data is kept.
+  -- RIFF MIDI (.rmi) files are read as well; only their MIDI data is kept. As
+  -- the format demands, what later revisions of it may have added is left out:
+  -- chunks of other types, further data in the file header, and further data
+  -- in tempo, SMPTE offset, time signature and key signature events. So are
+  -- data after the End of Track event of a track, and tracks beyond the number
+  -- that the file header declares.
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
   -- @param options table Optional settings. With `lenient = true`, damage
-  --   does not make the file unreadable: data bytes above 127 in channel
-  --   events are read as 127, meta events with invalid data are kept as
-  --   plain `MetaEvent`s, undefined status bytes are kept as
-  --   `EscapeEvent`s, a track ends at the first event that cannot be read,
-  --   a track with a wrong length is read up to its end, and tracks missing
-  --   from the end of the file are left out. The file header still has to
-  --   be valid. A file handle is read to its end.
+  --   does not make the file unreadable: data bytes above 127 are read as
+  --   127, except in system exclusive messages, meta events with invalid
+  --   data are read as empty `TextEvent`s, undefined status bytes are kept
+  --   as `EscapeEvent`s, a track ends at the first event that cannot be
+  --   read, a track with a wrong length is read up to its end, tracks
+  --   missing from the end of the file are left out, and a format that does
+  --   not exist or does not allow the number of tracks is read as 1. The
+  --   result can be written to a file that is not damaged. The file header
+  --   still has to be valid. A file handle is read to its end, or in a RIFF
+  --   file, to that of the MIDI data.
   -- @return MidiFile Parsed MIDI file
   -- @return table|nil With `lenient`, an array with a table for everything
   --   that was repaired or left out, empty for a sound file: `message`, a
-  --   string, and `track`, the index of the track, if it is about one
+  --   string, and `track`, the index of the track, if it is about one.
+  --   There is none for what is not part of the music: chunks of other
+  --   types, further data in the file header, zeros that pad a track, and
+  --   other data after the end of the last track.
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')
