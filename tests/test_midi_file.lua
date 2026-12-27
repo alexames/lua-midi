@@ -1,6 +1,7 @@
 -- test_midi_file.lua
 -- Unit tests for midi.midi_file
 
+local llx = require 'llx'
 local unit = require 'llx.unit'
 
 local MidiFile = require 'lua-midi.midi_file'.MidiFile
@@ -82,6 +83,27 @@ describe('MidiFileTests', function()
     expect(str:match('MidiFile')).to.be_truthy()
     expect(str:match('SMPTE')).to.be_truthy()
     expect(str:match('25')).to.be_truthy()
+  end)
+end)
+
+describe('MidiFileTracksTests', function()
+  it('should be a List however the file is created', function()
+    local track = Track{NoteBeginEvent(0, 0, 60, 100)}
+    for _, file in ipairs{MidiFile(), MidiFile{tracks = {track}},
+        MidiFile(1, 96, {track}), MidiFile{tracks = llx.List{track}}} do
+      local count = #file.tracks
+      file.tracks:insert(Track())
+      expect(#file.tracks).to.be_equal_to(count + 1)
+    end
+  end)
+
+  it('should be the List that is given but a copy of a table', function()
+    local list, array = llx.List{Track()}, {Track()}
+    expect(rawequal(MidiFile{tracks = list}.tracks, list)).to.be_true()
+    local file = MidiFile{tracks = array}
+    expect(rawequal(file.tracks[1], array[1])).to.be_true()
+    file.tracks:insert(Track())
+    expect(#array).to.be_equal_to(1)
   end)
 end)
 

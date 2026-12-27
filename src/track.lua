@@ -408,10 +408,11 @@ Note = class 'Note' {
 Track = class 'Track' {
   --- Create a new Track.
   -- @function Track:__init
-  -- @param events List Optional list of MIDI events (default: empty list)
+  -- @param events List|table Optional array of MIDI events (default none). A
+  --   List is used as it is, and any other array is copied into one.
   -- @return Track A new Track instance
   __init = function(self, events)
-    self.events = events or llx.List{}
+    self.events = llx.List:__isinstance(events) and events or llx.List(events)
   end,
 
   --- Iterate over the events with their absolute ticks.

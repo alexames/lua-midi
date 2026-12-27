@@ -1,6 +1,7 @@
 -- test_track.lua
 -- Unit tests for midi.track
 
+local llx = require 'llx'
 local unit = require 'llx.unit'
 
 local Track = require 'lua-midi.track'.Track
@@ -50,6 +51,31 @@ describe('TrackTests', function()
     expect(out:byte(8)).to.be_equal_to(8)
     -- Total output: 4 (MTrk) + 4 (length) + 8 (events) = 16 bytes
     expect(#out).to.be_equal_to(16)
+  end)
+end)
+
+describe('TrackEventsTests', function()
+  local note_on = NoteBeginEvent(0, 0, 60, 100)
+  local note_off = NoteEndEvent(96, 0, 60, 0)
+
+  it('should be a List however the track is created', function()
+    for _, track in ipairs{Track(), Track{note_on}, Track(llx.List{note_on}),
+        Track{note_on}:clone()} do
+      local count = #track.events
+      track.events:insert(note_off)
+      expect(#track.events).to.be_equal_to(count + 1)
+      expect(track.events[count + 1] == note_off).to.be_true()
+    end
+  end)
+
+  it('should be the List that is given but a copy of a table', function()
+    local list = llx.List{note_on}
+    expect(rawequal(Track(list).events, list)).to.be_true()
+    local array = {note_on}
+    local track = Track(array)
+    expect(rawequal(track.events[1], note_on)).to.be_true()
+    track.events:insert(note_off)
+    expect(#array).to.be_equal_to(1)
   end)
 end)
 

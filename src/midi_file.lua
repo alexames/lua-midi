@@ -440,7 +440,8 @@ MidiFile = class 'MidiFile' {
   -- @param args_or_format number|table Either the format
   --   number (0, 1, or 2), or a table with keys
   -- @param ticks number Number of ticks per quarter note (default 92)
-  -- @param tracks List List of Track objects (default empty)
+  -- @param tracks List|table Array of Track objects (default empty). A List
+  --   is used as it is, and any other array is copied into one.
   -- @return MidiFile A new MidiFile instance
   -- @usage
   -- -- Table constructor
@@ -448,15 +449,14 @@ MidiFile = class 'MidiFile' {
   -- -- Positional arguments
   -- local midi = MidiFile(1, 480)
   __init = function(self, args_or_format, ticks, tracks)
+    local format = args_or_format
     if type(args_or_format) == 'table' then
-      self.format = args_or_format.format or 1
-      self.ticks = args_or_format.ticks or 92
-      self.tracks = args_or_format.tracks or llx.List{}
-    else
-      self.format = args_or_format or 1
-      self.ticks = ticks or 92
-      self.tracks = tracks or llx.List{}
+      format, ticks = args_or_format.format, args_or_format.ticks
+      tracks = args_or_format.tracks
     end
+    self.format = format or 1
+    self.ticks = ticks or 92
+    self.tracks = llx.List:__isinstance(tracks) and tracks or llx.List(tracks)
     if not SmpteDivision:__isinstance(self.ticks) then
       validation.assert_ticks(self.ticks)
     end
