@@ -1134,7 +1134,7 @@ Track = class 'Track' {
   --- Move the events to later ticks, leaving the start of the track empty.
   -- What describes the track at tick 0 stays there, such as its name, tempo
   -- and signatures. These are all meta events except lyrics, markers and cue
-  -- points, MIDI Channel Prefix events with the text that they apply to, and
+  -- points, MIDI Channel Prefix events with the events they apply to, and
   -- MIDI Port events that come after something that is sent. To move events
   -- to earlier ticks, cut off the start with `slice`.
   -- @function Track:shift

@@ -480,17 +480,74 @@ describe('Playing files together', function()
       meta(0, {0, 0, 0, 0, 0}, 0x54), meta(0, {1}, 0x60),
       prefix(0, 3), name(0, 'Bass'), sysex.master_volume(0, 5),
       event.MarkerEvent(0, 'A'), event.ProgramChangeEvent(0, 3, 32),
-      tempo(5, 4), sysex.gs_reset(1), on(1, 3, 40, 1), off(5, 3, 40, 0),
-      END(2)})
+      tempo(5, 4), sysex.master_volume(1, 6), on(1, 3, 40, 1),
+      sysex.gs_reset(0), off(5, 3, 40, 0), END(2)})
     local expected = {first.tracks[1], Track{
       port(0, 1), meta(0, {1}, 0x60), prefix(0, 3), name(0, 'Bass'),
       sysex.master_volume(0, 5), event.MarkerEvent(0, 'A'),
-      event.ProgramChangeEvent(0, 3, 32), on(7, 3, 40, 1), off(5, 3, 40, 0),
-      END(2)}}
+      event.ProgramChangeEvent(0, 3, 32), sysex.master_volume(6, 6),
+      on(1, 3, 40, 1), off(5, 3, 40, 0), END(2)}}
     local merged = MidiFile.merge{first, second}
     expect(#merged.tracks).to.be_equal_to(2)
     expect_track(merged.tracks[1], expected[1])
     expect_track(merged.tracks[2], expected[2])
+  end)
+
+  it('should accept a division of 0', function()
+    local a = file(1, 100, Track{END(1)})
+    a.ticks = 0
+    expect(#MidiFile.merge{a, a}.tracks).to.be_equal_to(2)
+  end)
+
+  it('should reset devices once, before everything else', function()
+    local sysex = midi.sysex
+    local gm, gs, xg = sysex.gm_reset, sysex.gs_reset, sysex.xg_reset
+    local program = event.ProgramChangeEvent
+    local number = event.SetSequenceNumberEvent(0, 7)
+    -- A track that ends with a note
+    local function track(...)
+      local result = Track{...}
+      for _, e in ipairs{on(3, 0, 60, 1), off(9, 0, 60, 0), END(0)} do
+        result.events:insert(e)
+      end
+      return result
+    end
+    local function song(...) return file(0, 100, track(...)) end
+    local function expect_merged(files, ...)
+      local merged = MidiFile.merge(files)
+      expect(#merged.tracks).to.be_equal_to(select('#', ...))
+      for i, expected in ipairs{...} do
+        expect_track(merged.tracks[i], expected)
+      end
+    end
+
+    -- Those before the first note of the first file with any, in their order
+    local late = file(1, 100, Track{gs(4), on(5, 0, 60, 1), xg(0), END(0)},
+      Track{gm(2), program(1, 1, 6), on(0, 1, 60, 0),
+        event.SystemResetEvent(0), END(0)})
+    expect_merged(
+      {song(number, name(0, 'a'), program(0, 0, 5)), late, song(xg(0))},
+      track(number, gm(0), event.SystemResetEvent(0), gs(0), name(0, 'a'),
+        program(0, 0, 5)),
+      Track{on(9, 0, 60, 1), END(0)},
+      Track{program(3, 1, 6), on(0, 1, 60, 0), END(0)}, track())
+    expect_track(late.tracks[1],
+      Track{gs(4), on(5, 0, 60, 1), xg(0), END(0)})
+
+    -- The first file keeps its own, wherever they are.
+    expect_merged({song(gm(1)), song(gs(0))}, track(gm(1)), track())
+    local ending = Track{on(0, 0, 60, 1), off(5, 0, 60, 0), gm(1), END(0)}
+    expect_merged({file(0, 100, ending), song(gs(0))},
+      Track{gs(0), on(0, 0, 60, 1), off(5, 0, 60, 0), gm(1), END(0)}, track())
+    expect_merged({file(1, 100), song(xg(0))}, track(xg(0)))
+
+    -- Every port has its own devices.
+    expect_merged({song(port(0, 1), gm(0)),
+        song(gs(0), port(0, 1), xg(0), port(0, 2), gm(0)),
+        song(port(0, {200}), xg(0), port(0, 2), gs(0))},
+      track(gs(0), port(0, 2), gm(0), port(0, {200}), xg(0), port(0, 0),
+        port(0, 1), gm(0)),
+      track(port(0, 1), port(0, 2)), track(port(0, {200}), port(0, 2)))
   end)
 
   it('should have format 1 for any number of files', function()

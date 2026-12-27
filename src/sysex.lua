@@ -77,10 +77,11 @@ local RESETS = {
 --- Tell whether an event is a message that resets a device.
 -- This is true for the General MIDI, GS and XG messages above, the one that
 -- sets the mode of a Roland SC-88, and the one that resets the parameters of
--- an XG device, each with any device number.
+-- an XG device, each with any device number, and for `SystemResetEvent`.
 -- @param message Event Any event
 -- @return boolean True if it is such a message
 function is_reset(message)
+  if message.class == event.SystemResetEvent then return true end
   if message.class ~= event.SystemExclusiveEvent
       or not message.is_terminated then
     return false
