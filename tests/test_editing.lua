@@ -494,6 +494,28 @@ describe('Slicing', function()
       cc(0, 38, 0), cc(0, 101, 0), cc(0, 100, 0), cc(5, 7, 100))
   end)
 
+  it('should repeat a high byte of 0 where it was sent', function()
+    local function on_1(number, value)
+      return event.ControllerChangeEvent(0, 1, number, value)
+    end
+    check(Track{
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 0), cc(0, 38, 50),
+      cc(0, 100, 1), cc(0, 38, 127), on_1(101, 0), on_1(100, 0), on_1(38, 7),
+      cc(10, 7, 100),
+    }:slice(5),
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 0), cc(0, 38, 50),
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 38, 127),
+      on_1(101, 0), on_1(100, 0), on_1(38, 7),
+      cc(0, 101, 0), cc(0, 100, 1), on_1(101, 0), on_1(100, 0), cc(5, 7, 100))
+    -- Reset All Controllers does not change the values of parameters.
+    check(Track{
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 121, 0),
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 38, 5), cc(10, 7, 100),
+    }:slice(5),
+      cc(0, 121, 0), cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 38, 5),
+      cc(0, 101, 0), cc(0, 100, 0), cc(5, 7, 100))
+  end)
+
   it('should take settings from all tracks of a file', function()
     local file = MidiFile{format = 1, ticks = 96, tracks = {
       Track{event.SetTempoEvent(0, 400000),
