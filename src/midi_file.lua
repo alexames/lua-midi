@@ -33,6 +33,7 @@ local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
 local measure_map = require 'lua-midi.measure_map'
+local playback_state = require 'lua-midi.playback_state'
 local sysex = require 'lua-midi.sysex'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
@@ -135,6 +136,7 @@ end
 -- @param options table Optional; see `MidiFile.read`
 -- @return string Contents of the 'data' chunk, as much of it as there is
 --   in a lenient read
+-- @return boolean Whether the file ends before the chunk does
 -- @raise error if the file holds no MIDI data
 -- @local
 local function _read_riff(file, options)
@@ -150,7 +152,7 @@ local function _read_riff(file, options)
     if chunk_type == 'data' then
       local data = read_data(file, size)
       if size % 2 == 1 then file:read(1) end
-      return data
+      return data, #data < size
     end
     midi_io.readBytes(file, size + size % 2)
   end
@@ -595,9 +597,6 @@ local function _in_playing_order(tracks)
   return entries
 end
 
--- Device numbers that most devices respond to: all, and the default one
-local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
-
 --- Find the messages with which a file resets devices before it plays, and
 -- what it sends before them.
 -- These resets come before the first note on their MIDI port. If there is no
@@ -635,8 +634,7 @@ local function _find_opening(file)
       if (list.has_note or entry.tick <= list.tick)
           and sysex.is_reset(event) then
         is_opening = true
-        is_undone = is_undone or not event.data
-          or IS_COMMON_NUMBER[event.data[2]] ~= nil
+        is_undone = is_undone or playback_state.resets_most(event)
       end
       entry.is_opening, entry.is_undone = is_opening, is_undone
     end
@@ -1357,11 +1355,10 @@ MidiFile = class 'MidiFile' {
   -- has no note there, its settings may be for other files, so only the
   -- resets up to the tick of its first other message there count. The other
   -- files lose the resets they start with, and what they send to the port
-  -- before them, as a reset undoes it; a reset with a device number other
-  -- than 7Fh (all) and 10h (the default) does not count for that. Later
-  -- resets, such as those in the repetitions of a looped file, are only kept
-  -- in the first file and undo the settings of all files, so such a file is
-  -- better not the first one.
+  -- before them if one that resets most devices undoes it. Later resets,
+  -- such as those in the repetitions of a looped file, are only kept in the
+  -- first file and undo the settings of all files, so such a file is better
+  -- not the first one.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
@@ -1423,8 +1420,11 @@ MidiFile = class 'MidiFile' {
   -- @local
   _read_file = function(file, options)
     local file_type = file:read(4)
+    local is_riff_cut = false
     if file_type == 'RIFF' then
-      file = midi_io.string_reader(_read_riff(file, options))
+      local data
+      data, is_riff_cut = _read_riff(file, options)
+      file = midi_io.string_reader(data)
       file_type = file:read(4)
     end
     assert(file_type == 'MThd', 'Invalid MIDI file header')
@@ -1460,6 +1460,10 @@ MidiFile = class 'MidiFile' {
           table.insert(warnings, {message = compat.format(
             'Expected %d tracks, ignored %d more', tracks_count, ignored)})
         end
+      end
+      if is_riff_cut then
+        table.insert(warnings,
+          {message = 'RIFF file ends before its data chunk does'})
       end
       midi_file.tracks = tracks
       local is_valid, problem = midi_file:validate_format()
@@ -1503,18 +1507,21 @@ MidiFile = class 'MidiFile' {
   --   data are read as empty `TextEvent`s, undefined status bytes are kept
   --   as `EscapeEvent`s, a track ends at the first event that cannot be
   --   read, a track with a wrong length is read up to its end, tracks
-  --   missing from the end of the file are left out, and a format that does
-  --   not exist or does not allow the number of tracks is read as 1. The
-  --   result can be written to a file that is not damaged. The file header
-  --   still has to be valid. A file handle is read to its end, or in a RIFF
-  --   file, to that of the MIDI data.
+  --   missing from the end of the file are left out, a RIFF file may end
+  --   before its data chunk does, and a format that does not exist or does
+  --   not allow the number of tracks is read as 1. The result can be written
+  --   to a file that is not damaged. The file header still has to be valid.
+  --   A file handle is read to its end, or in a RIFF file, to that of the
+  --   MIDI data.
   -- @return MidiFile Parsed MIDI file
   -- @return table|nil With `lenient`, an array with a table for everything
   --   that was repaired or left out, empty for a sound file: `message`, a
   --   string, and `track`, the index of the track, if it is about one.
   --   There is none for what is not part of the music: chunks of other
   --   types, further data in the file header, zeros that pad a track, and
-  --   other data after the end of the last track.
+  --   other data after the end of the last track. A RIFF file that ends
+  --   before its data chunk does always gives one, even if only such data
+  --   is missing.
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')
