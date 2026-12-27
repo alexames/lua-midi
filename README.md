@@ -34,11 +34,21 @@ midi.MidiFile{format = 0, ticks = 480, tracks = {track}}:write('new.mid')
 -- Convert to and from strings
 local copy = midi.MidiFile.from_bytes(song:__tobytes())
 
+-- Read and write RIFF MIDI files; only their MIDI data is kept
+midi.MidiFile.read('song.rmi'):write('new.rmi', {riff = true})
+
 -- Inspect timing and notes
 print(song:get_duration(), 'seconds')
 local tempo_map = song:get_tempo_map()
 for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
+end
+
+-- Go through the events of all tracks in the order they are played
+for seconds, event, tick, track, port in song:playback_events() do
+  if event.class == midi.event.MarkerEvent then
+    print(seconds, event:get_text())
+  end
 end
 
 -- Look up the time and key signature in effect at a tick
@@ -65,6 +75,7 @@ local is_violin = violin.new_program_number == midi.instrument.violin.value
 -- Edit; each of these returns a new file
 local edited = song:transpose(2):quantize(120):to_format_0()
 local finer = song:change_resolution(960)
+local converted = song:to_ticks_per_quarter()  -- from SMPTE time division
 local lower = song:transpose(-30,
   {out_of_range = 'octave', key_signatures = true})
 
