@@ -114,19 +114,131 @@ end
 
 --- Extract the MIDI file held by a RIFF MIDI (.rmi) file.
 -- @param file file File handle positioned after the 'RIFF' identifier
--- @return string Contents of the 'data' chunk
+-- @param options table Optional; see `MidiFile.read`
+-- @return string Contents of the 'data' chunk, as much of it as there is
+--   in a lenient read
 -- @raise error if the file holds no MIDI data
 -- @local
-local function _read_riff(file)
+local function _read_riff(file, options)
+  local read_data = options and options.lenient
+    and midi_io.readAvailable or midi_io.readBytes
   midi_io.readUInt32le(file)  -- container size; the chunks have their own
   assert(file:read(4) == 'RMID', 'RIFF file does not hold MIDI data')
   while true do
     local chunk_type = file:read(4)
     assert(chunk_type and #chunk_type == 4, 'RIFF file has no data chunk')
     local size = midi_io.readUInt32le(file)
-    if chunk_type == 'data' then return midi_io.readBytes(file, size) end
+    if chunk_type == 'data' then return read_data(file, size) end
     midi_io.readBytes(file, size + size % 2)  -- padded to an even length
   end
+end
+
+--- Get the big-endian 32-bit integer at a position of a string.
+-- @return number|nil The integer, or nil if the string ends before it
+-- @local
+local function _uint32_at(data, position)
+  local a, b, c, d = string.byte(data, position, position + 3)
+  return d and ((a * 256 + b) * 256 + c) * 256 + d
+end
+
+--- Find the next track chunk by its header.
+-- The bytes 'MTrk' may occur in other data, so they have to be followed by
+-- a length below 16 MiB.
+-- @return number|nil Position of the chunk
+-- @local
+local function _find_track(data, position)
+  return (string.find(data, 'MTrk\0', position, true))
+end
+
+--- Follow the chunks from a position to the next track.
+-- @return number|nil Position of the track, or the one after the end of
+--   the data; nil if the position does not hold a chunk that fits the data
+-- @local
+local function _follow_chunks(data, position)
+  while position <= #data do
+    if string.sub(data, position, position + 3) == 'MTrk' then
+      return position
+    end
+    local length = _uint32_at(data, position + 4)
+    if not length or not string.find(data, '^[%w ][%w ][%w ][%w ]', position)
+    then
+      return nil
+    end
+    position = position + 8 + length
+  end
+  return position == #data + 1 and position or nil
+end
+
+--- Read the tracks of a damaged file.
+-- The length of a track is only trusted if another chunk or the end of the
+-- data follows it. Otherwise the track lasts until its End of Track event
+-- or the next track.
+-- @param data string Everything after the header chunk
+-- @param tracks_count number Number of tracks the header declares
+-- @param options table See `MidiFile.read`
+-- @param warnings table Array to add to
+-- @return List The tracks
+-- @local
+local function _read_tracks_leniently(data, tracks_count, options, warnings)
+  local tracks = llx.List{}
+  local position = _follow_chunks(data, 1) or _find_track(data, 1)
+
+  while #tracks < tracks_count and position and position <= #data do
+    local index = #tracks + 1
+    local length = _uint32_at(data, position + 4)
+    if not length then break end
+    local start = position + 8
+
+    -- Repairs are only reported for the reading that is kept.
+    local function read(finish)
+      local messages = {}
+      local track, offset, problem = midi_track.Track._read_events(
+        string.sub(data, start, finish), options,
+        function(message) table.insert(messages, message) end)
+      if problem then
+        table.insert(messages, 'Track ends at an unreadable event: ' .. problem)
+      end
+      local last = track.events[#track.events]
+      return {
+        track = track,
+        messages = messages,
+        next = start + offset,
+        is_complete = last ~= nil
+          and last.class == midi_event.EndOfTrackEvent,
+      }
+    end
+
+    local after = _follow_chunks(data, start + length)
+    local result
+    if after then
+      result = read(start + length - 1)
+    else
+      local limit = (_find_track(data, start) or #data + 1) - 1
+      result = read(math.min(start + length - 1, limit))
+      if not result.is_complete then
+        local longer = read(limit)
+        if longer.is_complete then result = longer end
+      end
+      after = _find_track(data, result.next)
+      -- What follows the last track does not matter.
+      if start + length - 1 > #data or index < tracks_count
+          or result.next > start + length then
+        table.insert(result.messages, 1, 'Track has a wrong length')
+      end
+    end
+
+    table.insert(tracks, result.track)
+    for _, message in ipairs(result.messages) do
+      table.insert(warnings, {track = index, message = message})
+    end
+    position = after
+  end
+
+  if #tracks < tracks_count then
+    table.insert(warnings, {message = compat.format(
+      'Expected %d tracks, found %d', tracks_count, #tracks)})
+  end
+  return tracks
 end
 
 --- MidiFile class for reading and writing Standard MIDI Files (SMF).
@@ -477,11 +589,12 @@ MidiFile = class 'MidiFile' {
   -- @param file file File handle opened in binary read mode
   -- @param options table Optional; see `read`
   -- @return MidiFile Parsed MIDI file
+  -- @return table|nil Warnings of a lenient read
   -- @local
   _read_file = function(file, options)
     local file_type = file:read(4)
     if file_type == 'RIFF' then
-      return MidiFile.from_bytes(_read_riff(file), options)
+      return MidiFile.from_bytes(_read_riff(file, options), options)
     end
     assert(file_type == 'MThd', 'Invalid MIDI file header')
     local midi_file = MidiFile()
@@ -500,7 +613,15 @@ MidiFile = class 'MidiFile' {
     -- Later revisions of the format may extend the header.
     midi_io.readBytes(file, header_length - 6)
 
-    local function read_chunk()
+    if options and options.lenient then
+      local warnings = {}
+      midi_file.tracks = _read_tracks_leniently(
+        midi_io.readAvailable(file, math.huge), tracks_count, options,
+        warnings)
+      return midi_file, warnings
+    end
+
+    while #midi_file.tracks < tracks_count do
       local chunk_type = file:read(4)
       if not chunk_type or #chunk_type ~= 4 then
         error(compat.format(
@@ -515,15 +636,6 @@ MidiFile = class 'MidiFile' {
         midi_io.readBytes(file, midi_io.readUInt32be(file))
       end
     end
-
-    while #midi_file.tracks < tracks_count do
-      if options and options.lenient then
-        -- What was read before the damage is worth keeping.
-        if not pcall(read_chunk) then break end
-      else
-        read_chunk()
-      end
-    end
     return midi_file
   end,
 
@@ -536,13 +648,17 @@ MidiFile = class 'MidiFile' {
   --   events are read as 127, meta events with invalid data are kept as
   --   plain `MetaEvent`s, undefined status bytes are kept as
   --   `EscapeEvent`s, a track ends at the first event that cannot be read,
-  --   and tracks missing from the end of the file are left out. The file
-  --   header still has to be valid.
+  --   a track with a wrong length is read up to its end, and tracks missing
+  --   from the end of the file are left out. The file header still has to
+  --   be valid. A file handle is read to its end.
   -- @return MidiFile Parsed MIDI file
+  -- @return table|nil With `lenient`, an array with a table for everything
+  --   that was repaired or left out, empty for a sound file: `message`, a
+  --   string, and `track`, the index of the track, if it is about one
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')
-  -- local damaged = MidiFile.read('damaged.mid', {lenient = true})
+  -- local damaged, warnings = MidiFile.read('damaged.mid', {lenient = true})
   -- -- or with file handle
   -- local f = io.open('song.mid', 'rb')
   -- local song = MidiFile.read(f)
@@ -562,6 +678,7 @@ MidiFile = class 'MidiFile' {
   -- @param bytes string Binary MIDI file data
   -- @param options table Optional; see `read`
   -- @return MidiFile Parsed MIDI file
+  -- @return table|nil Warnings of a lenient read; see `read`
   -- @raise error if the data is invalid
   from_bytes = function(bytes, options)
     return MidiFile._read_file(midi_io.string_reader(bytes), options)

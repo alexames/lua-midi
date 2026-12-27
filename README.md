@@ -67,7 +67,10 @@ for _, change in ipairs(midi.parameter_changes(song.tracks[1])) do
 end
 
 -- Read damaged files, keeping what is readable
-local damaged = midi.MidiFile.read('damaged.mid', {lenient = true})
+local damaged, warnings = midi.MidiFile.read('damaged.mid', {lenient = true})
+for _, warning in ipairs(warnings) do
+  print(warning.track, warning.message)
+end
 ```
 
 ## Dependencies
