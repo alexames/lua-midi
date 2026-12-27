@@ -129,7 +129,7 @@ function check_files(files)
   _check_array(files, 'Files', 'a MIDI file', 'tracks')
 end
 
---- Check a whole, non-negative number of ticks.
+--- Check a whole number of ticks from 0 to `MAX_GAP`.
 -- @param ticks any The value
 -- @param name string What it is, for the error message
 -- @param level number Level at which to raise the error (default 3)

@@ -933,9 +933,9 @@ Track = class 'Track' {
   -- are on another port than those before.
   -- @param notes table Array of `Note` objects in any order
   -- @return Track A new track
-  -- @raise error if a start or duration is negative or not a whole number,
-  --   if a velocity is 0, which would make a note off, or if another field
-  --   is out of range
+  -- @raise error if a start or duration is not a whole number from 0 to
+  --   2^40, if a velocity is 0, which would make a note off, or if another
+  --   field is out of range
   -- @usage
   -- local track = Track.from_notes{
   --   Note(0, 480, 0, 60, 100), Note(480, 480, 0, 64, 100)}
@@ -1054,8 +1054,8 @@ Track = class 'Track' {
   -- @param transform function Called with a `Note`; returns a `Note` or nil
   -- @return Track A new track
   -- @raise error if the function returns something else, if a start or
-  --   duration is negative or not a whole number, if a velocity is 0, which
-  --   would make a note off, or if another field is out of range
+  --   duration is not a whole number from 0 to 2^40, if a velocity is 0,
+  --   which would make a note off, or if another field is out of range
   -- @usage
   -- local staccato = track:map_notes(function(note)
   --   note.duration = math.ceil(note.duration / 2)

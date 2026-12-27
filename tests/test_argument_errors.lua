@@ -264,7 +264,7 @@ describe('Arguments of methods of tracks', function()
         expect(problem).to.match_pattern('more than 2%^40 ticks apart$')
       end
     end
-    -- Only the gaps are limited, not the length of a track.
+    -- A track can be longer than that, as long as its gaps are not.
     local distant = Track{}:insert(2 ^ 40, marker):insert(2 ^ 40, Track{
       event.MarkerEvent(5, 'b')})
     expect(distant:get_length()).to.be_equal_to(2 ^ 40 + 5)
