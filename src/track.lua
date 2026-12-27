@@ -28,7 +28,8 @@ local validation = require 'lua-midi.validation'
 
 -- Names looked up in the module environment go through a function, which is
 -- slow for those used on every event.
-local assert, ipairs, math, pcall, table = assert, ipairs, math, pcall, table
+local assert, error, ipairs, math = assert, error, ipairs, math
+local pcall, table = pcall, table
 local rawequal = rawequal
 local tostring, type = tostring, type
 
@@ -82,6 +83,7 @@ end
 -- @local
 local function _takes_prefix(event)
   return midi_event.TextMetaEvent:__isinstance(event)
+    or event.class == midi_event.MetaEvent  -- of an unknown type
     or event.class == midi_event.SequencerSpecificEvent
     or event.class == midi_event.SystemExclusiveEvent
     or event.class == midi_event.EscapeEvent
@@ -127,6 +129,46 @@ local function _record_routing(entries)
   return entries
 end
 
+--- Whether an event is information in a file, not sent to a device.
+-- @local
+local function _is_information(event)
+  return midi_event.MetaEvent:__isinstance(event)
+    and event.class ~= midi_event.PortChannelPrefixEvent
+end
+
+--- Put entries that have no channel prefix ahead of those that do.
+-- Only a channel event ends a prefix, so an entry without one must not
+-- follow an entry with one until then. This reorders the entries of a tick
+-- between two channel events, but keeps the order of either kind and of
+-- everything that is sent to a device.
+-- @param entries table Array of entries in order
+-- @return table A new array of the same entries
+-- @local
+local function _unprefixed_first(entries)
+  local ordered, held = {}, {}
+  local is_sending_held = false
+  local tick
+  local function release()
+    for _, entry in ipairs(held) do table.insert(ordered, entry) end
+    held, is_sending_held = {}, false
+  end
+  for _, entry in ipairs(entries) do
+    if entry.tick ~= tick or entry.event.channel then release() end
+    tick = entry.tick
+    local is_sent = not _is_information(entry.event)
+    if entry.prefix or entry.event.class == midi_event.PrefixAssignmentEvent
+    then
+      table.insert(held, entry)
+      is_sending_held = is_sending_held or is_sent
+    else
+      if is_sent and is_sending_held then release() end
+      table.insert(ordered, entry)
+    end
+  end
+  release()
+  return ordered
+end
+
 --- Add the MIDI Port and Channel Prefix events that entries need to keep
 -- their recorded routing in a new order.
 -- @param entries table Array of entries in order
@@ -139,7 +181,7 @@ local function _restore_routing(entries)
     table.insert(restored, {tick = tick, event = event})
     routing:advance(event)
   end
-  for _, entry in ipairs(entries) do
+  for _, entry in ipairs(_unprefixed_first(entries)) do
     if entry.port and entry.port ~= (routing.port or 0) then
       add(entry.tick, midi_event.PortChannelPrefixEvent(0, {entry.port}))
     end
@@ -152,26 +194,30 @@ local function _restore_routing(entries)
 end
 
 --- Pair the note on and note off events among a track's entries.
--- A note off ends the oldest sounding note of its channel and number.
+-- A note off ends the oldest sounding note of its port, channel and number.
 -- @return table Array of {on=, off=} entries by start; off is nil for a
 --   note that is never ended
 -- @local
 local function _pair_notes(entries)
   local pairs_list = {}
   local sounding = {}
+  local port = 0
   for _, entry in ipairs(entries) do
     local event = entry.event
+    if event.class == midi_event.PortChannelPrefixEvent then
+      port = event:get_port() or port
+    end
     local is_on = event.class == midi_event.NoteBeginEvent
     if is_on or event.class == midi_event.NoteEndEvent then
       local note_number = event.note_number
       if type(note_number) == 'table' then  -- a member of an enum
         note_number = llx.tointeger(note_number)
       end
-      local key = event.channel * 128 + note_number
+      local key = (port * 16 + event.channel) * 128 + note_number
       local queue = sounding[key] or {first = 1}
       sounding[key] = queue
       if is_on and event.velocity > 0 then
-        local pair = {on = entry, key = key}
+        local pair = {on = entry, key = key, port = port}
         table.insert(pairs_list, pair)
         table.insert(queue, pair)
       elseif queue[queue.first] then
@@ -181,6 +227,41 @@ local function _pair_notes(entries)
     end
   end
   return pairs_list
+end
+
+-- What `Track:transpose` does with note numbers that are out of range, by
+-- the name of the option. Nil leaves the note out.
+local OUT_OF_RANGE = {
+  error = function(note_number) validation.assert_note(note_number) end,
+  octave = function(note_number)
+    if note_number < 0 then return note_number % 12 end
+    return note_number - 12 * math.ceil((note_number - 127) / 12)
+  end,
+  clamp = function(note_number)
+    return math.max(0, math.min(note_number, 127))
+  end,
+  drop = function() return nil end,
+}
+
+--- Transpose a key signature given as a number of sharps or flats.
+-- @local
+local function _transpose_key(sharps_flats, semitones)
+  if semitones % 12 == 0 then return sharps_flats end
+  -- A semitone is 7 steps on the circle of 12 fifths.
+  local result = (sharps_flats + 7 * semitones + 5) % 12 - 5
+  -- 6 sharps and 6 flats are equivalent; keep to the kind there was.
+  if result == 6 and sharps_flats < 0 then return -6 end
+  return result
+end
+
+--- Assert that a value is a whole, non-negative number of ticks.
+-- @local
+local function _assert_ticks(ticks, name)
+  if type(ticks) ~= 'number' or not (ticks >= 0 and ticks < math.huge)
+      or ticks % 1 ~= 0 then
+    error(compat.format('%s must be a whole number of ticks from 0, got %s',
+      name, tostring(ticks)), 3)
+  end
 end
 
 --- A note: a note on event together with the note off that ends it.
@@ -193,9 +274,10 @@ end
 -- @field release_velocity number Release velocity (0-127)
 -- @field is_terminated boolean False if no note off was found, in which
 --   case the note lasts until the end of the track
+-- @field port number MIDI port, 0 unless the track has MIDI Port events
 Note = class 'Note' {
   __init = function(self, start, duration, channel, note_number, velocity,
-                    release_velocity, is_terminated)
+                    release_velocity, is_terminated, port)
     self.start = start
     self.duration = duration
     self.channel = channel
@@ -203,6 +285,7 @@ Note = class 'Note' {
     self.velocity = velocity
     self.release_velocity = release_velocity or 0
     self.is_terminated = is_terminated ~= false
+    self.port = port or 0
   end,
 
   __eq = function(self, other)
@@ -214,13 +297,14 @@ Note = class 'Note' {
        and self.velocity == other.velocity
        and self.release_velocity == other.release_velocity
        and self.is_terminated == other.is_terminated
+       and self.port == other.port
   end,
 
   --- Create an independent copy of this note.
   -- @return Note A new note equal to this one
   clone = function(self)
     return Note(self.start, self.duration, self.channel, self.note_number,
-      self.velocity, self.release_velocity, self.is_terminated)
+      self.velocity, self.release_velocity, self.is_terminated, self.port)
   end,
 
   __tostring = function(self)
@@ -266,7 +350,9 @@ Track = class 'Track' {
   -- empty text events.
   -- @param entries table Array of {tick=, event=}
   -- @return Track A new track
+  -- @raise error if a tick is negative or not a whole number
   from_absolute = function(entries)
+    for _, entry in ipairs(entries) do _assert_ticks(entry.tick, 'Tick') end
     local track = Track()
     local tick, last_tick = 0, 0
     local function append(event, at)
@@ -292,31 +378,39 @@ Track = class 'Track' {
   --- Create a track from notes, the counterpart of `get_notes`.
   -- A note that is not terminated gets no note off, but the track lasts at
   -- least until its end. A note off is taken to end the oldest sounding note
-  -- of its pitch, so where one note lies within another of the same channel
-  -- and number, reading the track back swaps their ends.
+  -- of its pitch, so where one note lies within another of the same port,
+  -- channel and number, reading the track back swaps their ends. MIDI Port
+  -- events are added where notes are on another port than those before.
   -- @param notes table Array of `Note` objects in any order
   -- @return Track A new track
+  -- @raise error if a start or duration is negative or not a whole number,
+  --   or a velocity is 0, which would make a note off
   -- @usage
   -- local track = Track.from_notes{
   --   Note(0, 480, 0, 60, 100), Note(480, 480, 0, 64, 100)}
   from_notes = function(notes)
     local entries, starts = {}, {}
     for _, note in ipairs(notes) do
+      _assert_ticks(note.start, 'Note start')
+      _assert_ticks(note.duration, 'Note duration')
+      if note.velocity == 0 then
+        error('The velocity of a note must be 1-127, got 0', 2)
+      end
       local finish = note.start + note.duration
       local ending = note.is_terminated
         and midi_event.NoteEndEvent(
           0, note.channel, note.note_number, note.release_velocity)
         or midi_event.EndOfTrackEvent(0)
-      table.insert(starts, {tick = note.start, event =
+      table.insert(starts, {tick = note.start, port = note.port, event =
         midi_event.NoteBeginEvent(
           0, note.channel, note.note_number, note.velocity)})
       -- At the same tick notes end before others start, but not before they
       -- have started themselves.
       table.insert(note.duration > 0 and entries or starts,
-        {tick = finish, event = ending})
+        {tick = finish, port = note.port, event = ending})
     end
     for _, entry in ipairs(starts) do table.insert(entries, entry) end
-    return Track.from_absolute(entries)
+    return Track.from_absolute(_restore_routing(_sorted(entries)))
   end,
 
   --- Get the length of the track.
@@ -341,23 +435,37 @@ Track = class 'Track' {
       table.insert(notes, Note(
         on.tick, (off and off.tick or length) - on.tick,
         event.channel, pair.key % 128, event.velocity,
-        off and off.event.velocity or 0, off ~= nil))
+        off and off.event.velocity or 0, off ~= nil, pair.port))
     end
     return notes
   end,
 
   --- Merge tracks into one, keeping every event at its absolute tick.
   -- MIDI Port and Channel Prefix events are added where events of tracks
-  -- that differ in them are interleaved.
+  -- that differ in them are interleaved. A prefix lasts until the next
+  -- channel event, so text without one is put before text of the same tick
+  -- that has one. It still gets the prefix of text at an earlier tick if no
+  -- channel event lies between them, or if moving it would reorder system
+  -- exclusive events or other messages. Prefix events that no text or system
+  -- exclusive event needs are left out.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
     local merged = {}
     for _, track in ipairs(tracks) do
       for _, entry in ipairs(_record_routing(_entries(track))) do
-        table.insert(merged, entry)
+        -- Prefix events are added again below where they are needed.
+        if entry.event.class ~= midi_event.PrefixAssignmentEvent then
+          table.insert(merged, entry)
+        end
       end
     end
+    local length = 0
+    for _, track in ipairs(tracks) do
+      length = math.max(length, track:get_length())
+    end
+    table.insert(merged,
+      {tick = length, event = midi_event.EndOfTrackEvent(0)})
     return Track.from_absolute(_restore_routing(_sorted(merged)))
   end,
 
@@ -391,30 +499,73 @@ Track = class 'Track' {
   end,
 
   --- Transpose the notes of the track.
-  -- Key signature events are not changed.
   -- @function Track:transpose
   -- @param semitones number Semitones to move up, or down if negative
-  -- @param options table Optional settings. Channel 9 holds percussion in
-  --   General MIDI and is left alone unless `percussion = true`.
+  -- @param options table Optional settings:
+  --
+  --   * `percussion`: true to transpose channel 9 too, which holds percussion
+  --     in General MIDI.
+  --   * `out_of_range`: what to do with notes that would leave the range
+  --     0-127: `'error'` (default) raises an error, `'octave'` moves them
+  --     back by as many octaves as needed, `'clamp'` gives them the lowest or
+  --     highest number, and `'drop'` leaves them out. Moved notes can overlap
+  --     others of the same pitch; see `Track.from_notes`. Without the notes
+  --     that are left out, a MIDI Channel Prefix may last until later text.
+  --   * `key_signatures`: true to transpose key signature events as well. Of
+  --     two equivalent keys, the one with fewer sharps or flats is used. Keys
+  --     with 6 stay sharp or flat, and whole octaves change nothing.
   -- @return Track A new track
-  -- @raise error if a note would leave the range 0-127
+  -- @raise error if a note would leave the range 0-127, by default
   transpose = function(self, semitones, options)
+    options = options or {}
+    assert(type(semitones) == 'number' and semitones % 1 == 0
+      and semitones >= -0xFFFF and semitones <= 0xFFFF,
+      'Semitones must be a whole number within 65535')
+    local out_of_range = options.out_of_range or 'error'
+    assert(OUT_OF_RANGE[out_of_range],
+      "out_of_range must be 'error', 'octave', 'clamp' or 'drop'")
+
     local track = self:clone()
-    for _, event in ipairs(track.events) do
-      if event.note_number
-          and (event.channel ~= 9 or options and options.percussion) then
+    local entries, is_any_dropped = _record_routing(_entries(track)), false
+    for _, entry in ipairs(entries) do
+      local event = entry.event
+      if event.note_number and (event.channel ~= 9 or options.percussion) then
         local note_number = event.note_number + semitones
-        validation.assert_note(note_number)
-        event.note_number = note_number
+        if note_number < 0 or note_number > 127 then
+          note_number = OUT_OF_RANGE[out_of_range](note_number)
+        end
+        if note_number then
+          event.note_number = note_number
+        else
+          entry.is_dropped, is_any_dropped = true, true
+        end
+      elseif options.key_signatures
+          and event.class == midi_event.KeySignatureEvent then
+        event.sharps_flats = _transpose_key(event.sharps_flats, semitones)
       end
     end
-    return track
+    if not is_any_dropped then return track end
+
+    local kept = {}
+    for _, entry in ipairs(entries) do
+      -- Prefix events are added again below where they are needed.
+      if not entry.is_dropped
+          and entry.event.class ~= midi_event.PrefixAssignmentEvent then
+        table.insert(kept, entry)
+      end
+    end
+    table.insert(kept,
+      {tick = self:get_length(), event = EndOfTrackEvent(0)})
+    return Track.from_absolute(_restore_routing(kept))
   end,
 
   --- Move the notes of the track towards a grid.
   -- Notes keep their length, but are cut short where they would run into
   -- the next note of the same pitch, and left out where that note starts at
-  -- the same tick. Other events stay in place.
+  -- the same tick. A note that overlaps the next one of the same pitch ends
+  -- no later than that one does, as a note off cannot tell which of them it
+  -- ends. Other events stay in place, but MIDI Port and Channel Prefix
+  -- events are added where moved notes need them.
   -- @function Track:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings: `strength`, how far to move
@@ -432,9 +583,9 @@ Track = class 'Track' {
       return math.floor(tick + (target - tick) * strength + 0.5)
     end
 
-    local entries = _entries(self)
-    local previous = {}
-    for _, pair in ipairs(_pair_notes(entries)) do
+    local entries = _record_routing(_entries(self))
+    local note_pairs = _pair_notes(entries)
+    for _, pair in ipairs(note_pairs) do
       local on, off = pair.on, pair.off
       local original_start = on.tick
       on.tick = snap(original_start)
@@ -450,23 +601,34 @@ Track = class 'Track' {
         end
         pair.original_end = original_end
       end
-      local before = previous[pair.key]
-      if before and before.off and before.original_end <= original_start then
-        before.off.tick = math.min(before.off.tick, on.tick)
-        if before.off.tick == before.on.tick
-            and before.original_end > before.original_start then
-          before.on.is_dropped, before.off.is_dropped = true, true
+      pair.original_start = original_start
+    end
+
+    -- Backwards, as shortening a note can require shortening those before
+    local following, earliest_end = {}, {}
+    for i = #note_pairs, 1, -1 do
+      local pair = note_pairs[i]
+      local on, off, key = pair.on, pair.off, pair.key
+      local after = following[key]
+      if off then
+        if after and pair.original_end <= after.original_start then
+          off.tick = math.min(off.tick, after.on.tick)
+        end
+        off.tick = math.min(off.tick, earliest_end[key] or off.tick)
+        if off.tick == on.tick and pair.original_end > pair.original_start then
+          on.is_dropped, off.is_dropped = true, true
+        else
+          earliest_end[key] = off.tick
         end
       end
-      pair.original_start = original_start
-      previous[pair.key] = pair
+      following[key] = pair
     end
 
     local kept = {}
     for _, entry in ipairs(entries) do
       if not entry.is_dropped then table.insert(kept, entry) end
     end
-    return Track.from_absolute(kept)
+    return Track.from_absolute(_restore_routing(_sorted(kept)))
   end,
 
   --- Multiply the ticks of every event by a factor.
@@ -499,7 +661,9 @@ Track = class 'Track' {
   --     repeated there: tempo, time and key signature, track and instrument
   --     name, and for each channel the program with its bank, controllers,
   --     parameters (RPN and NRPN), pitch bend and channel pressure. System
-  --     exclusive messages are not repeated.
+  --     exclusive messages are not repeated. Instrument names are repeated
+  --     for each MIDI Channel Prefix. The last prefix also applies to later
+  --     text if no channel event lies between them.
   -- @return Track A new track
   slice = function(self, start, finish, options)
     return Track._slice_together({self}, start, finish, options)[1]

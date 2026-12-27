@@ -218,7 +218,10 @@ function events_in_effect(entries, start)
     elseif SHARED[class] then
       set(SHARED[class], entry, order, {entry.event})
     elseif NAMES[class] then
-      set(NAMES[class] .. '/' .. entry.track, entry, order, {entry.event})
+      -- With a channel prefix it names the instrument of that channel only.
+      -- Names go first, so that the settings of channels end the prefix.
+      set(NAMES[class] .. '/' .. entry.track .. '/' .. (entry.prefix or ''),
+        entry, order - #entries, {entry.event})
     elseif entry.event.channel then
       follow_channel_event(entry, order)
     end
