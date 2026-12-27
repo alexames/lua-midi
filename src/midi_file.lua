@@ -144,9 +144,34 @@ local function _read_riff(file, options)
     local chunk_type = file:read(4)
     assert(chunk_type and #chunk_type == 4, 'RIFF file has no data chunk')
     local size = midi_io.readUInt32le(file)
-    if chunk_type == 'data' then return read_data(file, size) end
-    midi_io.readBytes(file, size + size % 2)  -- padded to an even length
+    -- Chunks are padded to an even length, but the last one may not be.
+    if chunk_type == 'data' then
+      local data = read_data(file, size)
+      if size % 2 == 1 then file:read(1) end
+      return data
+    end
+    midi_io.readBytes(file, size + size % 2)
   end
+end
+
+--- Put a MIDI file into a RIFF container; the counterpart of `_read_riff`.
+-- @param bytes string Contents of a MIDI file
+-- @return string Contents of a RIFF MIDI (.rmi) file
+-- @local
+local function _to_riff(bytes)
+  local parts = {}
+  local buffer = {
+    write = function(_, s) table.insert(parts, s) end
+  }
+  -- Chunks are padded to an even length, which their own size leaves out.
+  local padding = string.rep('\0', #bytes % 2)
+  buffer:write('RIFF')
+  midi_io.writeUInt32le(buffer, #'RMIDdata' + 4 + #bytes + #padding)
+  buffer:write('RMIDdata')
+  midi_io.writeUInt32le(buffer, #bytes)
+  buffer:write(bytes)
+  buffer:write(padding)
+  return table.concat(parts)
 end
 
 --- Get the big-endian 32-bit integer at a position of a string.
@@ -694,6 +719,56 @@ MidiFile = class 'MidiFile' {
       :tick_to_seconds(self:get_length(pattern))
   end,
 
+  --- Iterate over the events of all tracks in the order they are played.
+  -- Events at the same tick are played in the order of the tracks. The
+  -- iterator does not follow later changes to the tracks, but the events are
+  -- those of the file, not copies.
+  -- @function MidiFile:playback_events
+  -- @param pattern number Pattern index (1-based), for format 2 only
+  -- @return function Iterator giving for each event the time in seconds, the
+  --   event, its absolute tick, the index of its track, and the MIDI port
+  --   it is sent to, 0 unless the track has MIDI Port events
+  -- @usage
+  -- for seconds, event, tick, track, port in song:playback_events() do
+  --   if not midi.event.MetaEvent:__isinstance(event) then
+  --     wait_until(seconds)
+  --     ports[port]:send(midi.encode_message(event))
+  --   end
+  -- end
+  playback_events = function(self, pattern)
+    local entries = {}
+    for i, track in ipairs(self:_simultaneous_tracks(pattern)) do
+      local index = i
+      if self:is_format_2() then
+        -- Lists count negative indexes from their end.
+        index = pattern < 0 and #self.tracks + 1 + pattern or pattern
+      end
+      local port = 0
+      for tick, event in track:absolute_events() do
+        if event.class == midi_event.PortChannelPrefixEvent then
+          port = event:get_port() or port
+        end
+        table.insert(entries, {
+          tick = tick, order = #entries, event = event, track = index,
+          port = port})
+      end
+    end
+    table.sort(entries, function(a, b)
+      if a.tick ~= b.tick then return a.tick < b.tick end
+      return a.order < b.order
+    end)
+
+    local tempos = self:get_tempo_map(pattern)
+    local i = 0
+    return function()
+      i = i + 1
+      local entry = entries[i]
+      if not entry then return nil end
+      return tempos:tick_to_seconds(entry.tick), entry.event, entry.tick,
+        entry.track, entry.port
+    end
+  end,
+
   --- Create a copy of the file with other tracks.
   -- @local
   _with_tracks = function(self, format, tracks)
@@ -739,6 +814,51 @@ MidiFile = class 'MidiFile' {
     return self:_with_tracks(1, self.tracks[1]:split_channels())
   end,
 
+  --- Convert a file with SMPTE time division to ticks per quarter note.
+  -- All events keep their ticks and order, and play at the same time: a
+  -- quarter note takes as many frames as there nominally are in a second,
+  -- and the file gets the tempo for that. Tempo events, which have no effect
+  -- with SMPTE time division, are left out. Other files are only copied.
+  --
+  -- The quarter notes have nothing to do with those of the music, so
+  -- measures and beats do not either.
+  -- @return MidiFile A new MIDI file
+  -- @usage
+  -- local file = song:to_ticks_per_quarter():change_resolution(480)
+  to_ticks_per_quarter = function(self)
+    if not self:is_smpte() then return self:clone() end
+    local frame_rate, ticks_per_frame = self:get_smpte_timing()
+    local tempo = 1000000
+    if frame_rate == 29.97 then
+      -- The nominal name of 30000/1001 frames per second
+      frame_rate, tempo = 30, 1001000
+    end
+    local has_tempo = false
+    local copy = self:_map_tracks(function(track)
+      local entries = {}
+      if not has_tempo then
+        table.insert(entries,
+          {tick = 0, event = midi_event.SetTempoEvent(0, tempo)})
+        -- Each pattern of a format 2 file has its own tempo.
+        has_tempo = not self:is_format_2()
+      end
+      for tick, event in track:absolute_events() do
+        -- A plain meta event of that type would become one when written.
+        local is_tempo = event.class == midi_event.SetTempoEvent
+          or event.class == midi_event.MetaEvent
+            and event.meta_command == midi_event.SetTempoEvent.meta_command
+        if not is_tempo then
+          table.insert(entries, {tick = tick, event = event})
+        end
+      end
+      table.insert(entries, {
+        tick = track:get_length(), event = midi_event.EndOfTrackEvent(0)})
+      return midi_track.Track.from_absolute(entries)
+    end)
+    copy.ticks = frame_rate * ticks_per_frame
+    return copy
+  end,
+
   --- Transpose the notes of every track; see `Track:transpose`.
   -- @function MidiFile:transpose
   -- @param semitones number Semitones to move up, or down if negative
@@ -767,7 +887,7 @@ MidiFile = class 'MidiFile' {
   -- @param ticks number New number of ticks per quarter note
   -- @return MidiFile A new MIDI file
   -- @raise error if the file uses SMPTE time division, which does not
-  --   count ticks per quarter note
+  --   count ticks per quarter note; see `to_ticks_per_quarter`
   change_resolution = function(self, ticks)
     if self:is_smpte() then
       error('Files with SMPTE time division have no ticks per quarter note',
@@ -944,7 +1064,7 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Read a MidiFile from a filename or file handle.
-  -- RIFF MIDI (.rmi) files are read as well.
+  -- RIFF MIDI (.rmi) files are read as well; only their MIDI data is kept.
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
   -- @param options table Optional settings. With `lenient = true`, damage
@@ -1022,15 +1142,18 @@ MidiFile = class 'MidiFile' {
   -- @function MidiFile:write
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
+  -- @param options table Optional settings. With `riff = true` the file is
+  --   written in a RIFF container, which .rmi files have.
   -- @raise error if format validation fails or the file cannot be written
   -- @usage
   -- song:write('output.mid')
+  -- song:write('output.rmi', {riff = true})
   -- -- or with file handle
   -- local f = io.open('output.mid', 'wb')
   -- song:write(f)
   -- f:close()
-  write = function(self, file_or_filename)
-    local bytes = self:__tobytes()
+  write = function(self, file_or_filename, options)
+    local bytes = self:__tobytes(options)
     if type(file_or_filename) == 'string' then
       with(assert(io.open(file_or_filename, 'wb')), function(file)
         midi_io.writeBytes(file, bytes)
@@ -1080,14 +1203,19 @@ MidiFile = class 'MidiFile' {
 
   --- Returns the binary contents of the MIDI file as a Lua string.
   -- Useful for in-memory manipulation or network transmission.
+  -- @function MidiFile:__tobytes
+  -- @param options table Optional; see `write`
   -- @return string Binary MIDI file data
-  __tobytes = function(self)
+  __tobytes = function(self, options)
     local buffer = {}
     local file = {
       write = function(_, s) table.insert(buffer, s) end
     }
     self:_write_file(file)
-    return table.concat(buffer)
+    local bytes = table.concat(buffer)
+    -- Mapping a list with this function passes an index.
+    local is_riff = type(options) == 'table' and options.riff
+    return is_riff and _to_riff(bytes) or bytes
   end,
 }
 
