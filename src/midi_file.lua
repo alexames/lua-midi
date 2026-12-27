@@ -843,7 +843,8 @@ MidiFile = class 'MidiFile' {
 
   --- Convert the file to format 1.
   -- The track of a format 0 file is split into one with the events that
-  -- have no channel and one for each channel in use.
+  -- have no channel and one for each channel in use; see
+  -- `Track:split_channels`.
   -- @return MidiFile A new MIDI file
   -- @raise error if this is a format 2 file, whose patterns are independent
   to_format_1 = function(self)

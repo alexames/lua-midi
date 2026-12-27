@@ -53,6 +53,199 @@ describe('Slicing channels with settings', function()
   end)
 end)
 
+describe('Splitting', function()
+  local sysex, port = event.SystemExclusiveEvent, event.PortChannelPrefixEvent
+  local function volume(delta, channel, value)
+    return event.ControllerChangeEvent(delta, channel, 7, value)
+  end
+
+  local function check(track, ...)
+    local split = track:split_channels()
+    local expected = {...}
+    expect(#split).to.be_equal_to(#expected)
+    for i, part in ipairs(split) do expect_track(part, expected[i]) end
+  end
+
+  it('should keep system messages in order', function()
+    check(Track{
+      prefix(0, 3), sysex(0, {1}), on(0, 0, 60, 1), sysex(0, {2, 2}),
+      on(9, 3, 60, 1), END(0),
+    }, Track{END(9)}, Track{
+      prefix(0, 3), sysex(0, {1}), on(0, 0, 60, 1), sysex(0, {2, 2}), END(9),
+    }, Track{on(9, 3, 60, 1), END(0)})
+    -- There is no order to keep between ticks or ports.
+    check(Track{
+      prefix(0, 3), sysex(0, {1}), port(0, 1), on(0, 0, 60, 1),
+      sysex(0, {2, 2}), sysex(9, {3}), on(0, 3, 60, 1), END(0),
+    }, Track{
+      port(0, 1), sysex(0, {2, 2}), sysex(9, {3}), END(0),
+    }, Track{port(0, 1), on(0, 0, 60, 1), END(9)}, Track{
+      prefix(0, 3), sysex(0, {1}), port(9, 1), on(0, 3, 60, 1), END(0),
+    })
+  end)
+
+  it('should keep system messages after settings of their tick', function()
+    check(Track{
+      volume(0, 0, 1), volume(0, 9, 2), sysex(0, {1}), volume(0, 9, 3),
+      on(0, 12, 60, 1), sysex(9, {2}), END(0),
+    }, Track{sysex(9, {2}), END(0)}, Track{volume(0, 0, 1), END(9)}, Track{
+      volume(0, 9, 2), sysex(0, {1}), volume(0, 9, 3), END(9),
+    }, Track{on(0, 12, 60, 1), END(9)})
+    -- What follows takes precedence.
+    check(Track{
+      volume(0, 2, 1), sysex(0, {1}), on(0, 1, 60, 1), on(0, 0, 60, 0),
+      off(0, 0, 61, 0), END(0),
+    }, Track{sysex(0, {1}), END(0)}, Track{
+      on(0, 0, 60, 0), off(0, 0, 61, 0), END(0),
+    }, Track{on(0, 1, 60, 1), END(0)}, Track{volume(0, 2, 1), END(0)})
+  end)
+
+  it('should only move system messages where that keeps an order', function()
+    -- The channel of the track of each system message, in the order of tracks
+    local function channels_of(track)
+      local channels = {}
+      for i, part in ipairs(track:split_channels()) do
+        local channel = i == 1 and 'none' or nil
+        for _, e in ipairs(part.events) do channel = channel or e.channel end
+        for _, e in ipairs(part.events) do
+          if not e.channel and not event.MetaEvent:__isinstance(e) then
+            table.insert(channels, channel)
+          end
+        end
+      end
+      return table.concat(channels, ' ')
+    end
+
+    local message, clock = sysex(0, {1}), event.TimingClockEvent(0)
+    local function set(channel, delta) return volume(delta or 0, channel, 1) end
+    local function first(delta) return sysex(delta or 0, {1}, false) end
+    local function rest(delta) return event.EscapeEvent(delta or 0, {0xF7}) end
+    for _, case in ipairs{
+      {'none', message},
+      {'none', message, set(0)},
+      {'none', set(9), sysex(9, {1})},
+      {'none', set(1), message, set(0)},
+      {'none', set(3), message, set(5), set(0)},
+      {'none', set(3), message, set(0), set(5)},
+      {'9', set(9), message},
+      {'9', set(9), set(0), message},
+      {'9', set(0), set(9), message},
+      {'9', set(9), message, set(9)},
+      {'9', set(9), message, set(12)},
+      {'9', set(9), message, set(0, 9)},
+      {'3', set(3), set(9), message, set(5)},
+      {'9 9', set(9), message, message},
+      {'none 9', set(9), message, set(5), message},
+      {'9', event.ProgramChangeEvent(0, 9, 1), message},
+      {'9', event.PitchWheelChangeEvent(0, 9, 1), message},
+      {'9', event.ChannelPressureChangeEvent(0, 9, 1), message},
+      {'9', event.PolyphonicKeyPressureEvent(0, 9, 60, 1), message},
+      -- Note offs may come first, and notes before a message later.
+      {'9', set(9), message, off(0, 0, 60, 0)},
+      {'9', set(9), message, on(0, 0, 60, 0)},
+      {'none', on(0, 9, 60, 1), message},
+      -- Messages in several packets are always in the first track.
+      {'none none none', prefix(0, 3), first(), rest(), clock},
+      {'none none none', set(3), clock, first(), rest(9)},
+      {'none none none', first(), set(3, 9), clock, rest()},
+      {'none none 3', set(3), first(), rest(), clock},
+      -- These have only one.
+      {'none none 3', set(3), first(), first(9), rest()},
+      {'none 3', first(), port(0, 1), set(3), rest()},
+    } do
+      local expected = table.remove(case, 1)
+      expect(channels_of(Track(case))).to.be_equal_to(expected)
+    end
+  end)
+
+  it('should leave text with its channel', function()
+    check(Track{
+      volume(0, 9, 1), prefix(0, 9), text(0, 'a'), volume(0, 0, 1), END(0),
+    }, Track{END(0)}, Track{volume(0, 0, 1), END(0)}, Track{
+      volume(0, 9, 1), prefix(0, 9), text(0, 'a'), END(0),
+    })
+  end)
+
+  it('should treat all system messages alike', function()
+    for _, message in ipairs{
+      sysex(0, {1}), event.EscapeEvent(0, {0xFA}),
+      event.MIDITimeCodeQuarterFrameEvent(0, 1, 2),
+      event.SongPositionPointerEvent(0, 5), event.SongSelectEvent(0, 5),
+      event.TuneRequestEvent(0), event.TimingClockEvent(0),
+      event.StartEvent(0), event.ContinueEvent(0), event.StopEvent(0),
+      event.ActiveSensingEvent(0), event.SystemResetEvent(0),
+    } do
+      check(Track{
+        volume(0, 0, 1), port(0, 1), message, volume(0, 3, 1), sysex(0, {2}),
+        message, volume(0, 3, 2), END(0),
+      }, Track{port(0, 1), message, END(0)}, Track{
+        volume(0, 0, 1), END(0),
+      }, Track{
+        port(0, 1), volume(0, 3, 1), sysex(0, {2}), message, volume(0, 3, 2),
+        END(0),
+      })
+      expect_track(Track.merge{
+        Track{port(0, 1), volume(0, 0, 1)}, Track{message},
+      }, Track{port(0, 1), volume(0, 0, 1), port(0, 0), message, END(0)})
+    end
+  end)
+
+  it('should keep the packets of a system message together', function()
+    local function escape(delta, ...)
+      return event.EscapeEvent(delta, {...})
+    end
+    local start = sysex(0, {1}, false)
+    check(Track{
+      volume(0, 5, 1), start, escape(9, 2), volume(0, 5, 2),
+      escape(0, 3, 0xF7), escape(0, 0xFA), END(0),
+    }, Track{start, escape(9, 2), escape(0, 3, 0xF7), END(0)}, Track{
+      volume(0, 5, 1), volume(9, 5, 2), escape(0, 0xFA), END(0),
+    })
+    -- Another message and what follows it can stay in order.
+    check(Track{
+      prefix(0, 1), start, escape(0, 2, 0xF7), sysex(0, {3}), volume(0, 0, 1),
+      END(0),
+    }, Track{start, escape(0, 2, 0xF7), END(0)}, Track{
+      prefix(0, 1), sysex(0, {3}), volume(0, 0, 1), END(0),
+    })
+    check(Track{
+      prefix(0, 1), start, escape(9, 2, 0xF7), off(0, 1, 60, 0), start,
+      escape(0, 0xF7), END(0),
+    }, Track{start, escape(9, 2, 0xF7), start, escape(0, 0xF7), END(0)},
+      Track{off(9, 1, 60, 0), END(0)})
+    -- There is no channel event that would end the prefix in the first track.
+    check(Track{
+      start, prefix(9, 3), escape(0, 2, 0xF7), prefix(0, 4), sysex(0, {2}),
+      off(0, 4, 60, 0), start, escape(0, 0xF7), text(9, 'a'), END(0),
+    }, Track{
+      start, escape(9, 2, 0xF7), sysex(0, {2}), start, escape(0, 0xF7),
+      text(9, 'a'), END(0),
+    }, Track{off(9, 4, 60, 0), END(9)})
+    -- This one has no other packets.
+    check(Track{
+      volume(0, 5, 1), start, sysex(0, {2}), escape(0, 3, 0xF7), END(0),
+    }, Track{END(0)}, Track{
+      volume(0, 5, 1), start, sysex(0, {2}), escape(0, 3, 0xF7), END(0),
+    })
+  end)
+
+  it('should give the same tracks again after merging them', function()
+    local file = midi.MidiFile{format = 0, tracks = {Track{
+      volume(0, 1, 1), sysex(0, {1}), volume(0, 0, 1), sysex(0, {2}),
+      volume(9, 3, 1), volume(0, 9, 1), sysex(0, {3}), volume(0, 5, 1),
+    }}}:to_format_1()
+    expect(file:to_format_0():to_format_1() == file).to.be_true()
+  end)
+
+  it('should not move system messages because of notes', function()
+    check(Track{
+      on(0, 3, 60, 1), sysex(0, {1}), off(9, 3, 60, 0), sysex(0, {2}), END(0),
+    }, Track{sysex(0, {1}), sysex(9, {2}), END(0)}, Track{
+      on(0, 3, 60, 1), off(9, 3, 60, 0), END(0),
+    })
+  end)
+end)
+
 describe('Merging', function()
   local named = Track{prefix(0, 3), name(0, 'A'), on(9, 3, 60, 1), END(0)}
 
