@@ -112,11 +112,18 @@ end
 -- @return string The bytes read
 -- @raise error on unexpected EOF
 function readBytes(file, n)
-  local bytes = _read_available(file, n)
-  if #bytes < n then
+  -- The reader of a string knows how much is left. What is not enough is not
+  -- read, as every event of a damaged file could ask for all that follows.
+  local count = file.available and file:available()
+  local bytes
+  if not count or count >= n then
+    bytes = _read_available(file, n)
+    count = #bytes
+  end
+  if count ~= n then
     -- %d is limited to 31 bits in some versions of Lua.
     error(compat.format(
-      'Unexpected end of MIDI data (wanted %.0f bytes, got %d)', n, #bytes), 2)
+      'Unexpected end of MIDI data (wanted %.0f bytes, got %d)', n, count), 2)
   end
   return bytes
 end

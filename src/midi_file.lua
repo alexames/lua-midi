@@ -1495,18 +1495,20 @@ MidiFile = class 'MidiFile' {
   --   data are read as empty `TextEvent`s, undefined status bytes are kept
   --   as `EscapeEvent`s, a track ends at the first event that cannot be
   --   read, a track with a wrong length is read up to its end, tracks
-  --   missing from the end of the file are left out, and a format that does
-  --   not exist or does not allow the number of tracks is read as 1. The
-  --   result can be written to a file that is not damaged. The file header
-  --   still has to be valid. A file handle is read to its end, or in a RIFF
-  --   file, to that of the MIDI data.
+  --   missing from the end of the file are left out, a RIFF file may end
+  --   before its data chunk does, and a format that does not exist or does
+  --   not allow the number of tracks is read as 1. The result can be written
+  --   to a file that is not damaged. The file header still has to be valid.
+  --   A file handle is read to its end, or in a RIFF file, to that of the
+  --   MIDI data.
   -- @return MidiFile Parsed MIDI file
   -- @return table|nil With `lenient`, an array with a table for everything
   --   that was repaired or left out, empty for a sound file: `message`, a
   --   string, and `track`, the index of the track, if it is about one.
   --   There is none for what is not part of the music: chunks of other
   --   types, further data in the file header, zeros that pad a track, and
-  --   other data after the end of the last track.
+  --   other data after the end of the last track. A RIFF file that ends too
+  --   early always gives one, even if only such data is missing.
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')

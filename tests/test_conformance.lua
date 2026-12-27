@@ -246,6 +246,25 @@ describe('Chunks', function()
       .to.be_true()
   end)
 
+  it('should read from any object that can be read from', function()
+    local function read(size, ...)
+      local pieces = {...}
+      local reader = {read = function() return table.remove(pieces, 1) end}
+      return (midi_io.readBytes(reader, size))
+    end
+    expect(read(4, 'abcd')).to.be_equal_to('abcd')
+    expect(read(4, 'a', 'bc', 'd')).to.be_equal_to('abcd')
+    for _, pieces in ipairs{{}, {''}, {'a', 'bc'}, {'abc', '', 'd'},
+        {'abcde'}} do
+      local is_read, message = pcall(function()
+        local bytes = read(4, pieces[1], pieces[2], pieces[3])
+        return bytes
+      end)
+      expect(is_read).to.be_false()
+      expect(message:find('test_conformance', 1, true) ~= nil).to.be_true()
+    end
+  end)
+
   it('should reject an event running past the end of its track', function()
     expect(pcall(read_events, '00 90 3C')).to.be_false()
   end)

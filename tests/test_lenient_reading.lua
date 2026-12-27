@@ -329,8 +329,11 @@ describe('Truncated RIFF files', function()
   it('should be reported if only their size is wrong', function()
     local midi_data = file(1, chunk(NOTE .. END_BYTES))
     local function with_size(size)
-      return riff(midi_data):gsub('data....', 'data' .. size .. '\0\0\0', 1)
+      return (riff(midi_data)
+        :gsub('data....', 'data' .. size .. '\0\0\0', 1))
     end
+    expect(MidiFile.from_bytes(with_size('\30'))
+      == MidiFile.from_bytes(midi_data)).to.be_true()
     expect(#midi_data).to.be_equal_to(30)
     expect(#expect_tracks(with_size('\30'), whole)).to.be_equal_to(0)
     for _, size in ipairs{'\31', '\32', '\200'} do
@@ -471,6 +474,10 @@ describe('Wrong track lengths', function()
           128 + math.floor(rest / 0x80) % 128, rest % 128)
       end, 6000)
     end
+    -- Texts that are longer than all that follows
+    local long = 'MTrk\0\255\255\255\0\255\1\255\255\255\127'
+      .. string.rep('x', 1000)
+    expect_fast(function() return long end, 6000)
 
     local count = 3000
     local run = string.rep('AAAA\0\0\0\0', 4 * count) .. '\1'
