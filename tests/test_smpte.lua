@@ -3,6 +3,7 @@
 
 local unit = require 'llx.unit'
 
+local midi = require 'lua-midi'
 local midi_file = require 'lua-midi.midi_file'
 local MidiFile = midi_file.MidiFile
 local SmpteDivision = midi_file.SmpteDivision
@@ -303,6 +304,124 @@ describe('SMPTERoundTripTests', function()
     original:set_smpte_timing(25, 40)
     local parsed = write_and_read_back(original)
     expect(original == parsed).to.be_truthy()
+  end)
+end)
+
+describe('Conversion to ticks per quarter note', function()
+  local event = midi.event
+
+  local function smpte_file(format, frame_rate, ticks_per_frame, tracks)
+    return MidiFile{format = format, tracks = tracks,
+      ticks = midi.SmpteDivision(frame_rate, ticks_per_frame)}
+  end
+
+  local function notes()
+    return midi.Track{
+      event.PrefixAssignmentEvent(0, 1), event.SequenceNameEvent(0, 'Notes'),
+      event.TimeSignatureEvent(0), event.MetaEvent(0, {1}, 0x60),
+      event.NoteBeginEvent(3, 0, 60, 100), event.SetTempoEvent(7, 250000),
+      event.NoteEndEvent(1000, 0, 60, 0), event.MetaEvent(2, {0}, 0x51),
+      event.EndOfTrackEvent(3)}
+  end
+
+  it('should keep the ticks and times of all events', function()
+    for frame_rate, expected in pairs{
+      [24] = {24, 1000000}, [25] = {25, 1000000},
+      [29.97] = {30, 1001000}, [30] = {30, 1000000},
+    } do
+      for _, ticks_per_frame in ipairs{1, 40, 255} do
+        local file = smpte_file(1, frame_rate, ticks_per_frame,
+          {notes(), notes()})
+        local copy = file:clone()
+        local result = file:to_ticks_per_quarter()
+        expect(file == copy).to.be_true()
+        expect(result.format).to.be_equal_to(1)
+        expect(result.ticks).to.be_equal_to(expected[1] * ticks_per_frame)
+        local track = midi.Track{
+          event.PrefixAssignmentEvent(0, 1),
+          event.SequenceNameEvent(0, 'Notes'), event.TimeSignatureEvent(0),
+          event.MetaEvent(0, {1}, 0x60), event.NoteBeginEvent(3, 0, 60, 100),
+          event.NoteEndEvent(1007, 0, 60, 0), event.EndOfTrackEvent(5)}
+        expect(result.tracks[2] == track).to.be_true()
+        track.events:insert(1, event.SetTempoEvent(0, expected[2]))
+        expect(result.tracks[1] == track).to.be_true()
+
+        local before, after = file:get_tempo_map(), result:get_tempo_map()
+        for _, tick in ipairs{0, 1, 3, 1010, 1000000} do
+          local seconds = before:tick_to_seconds(tick)
+          expect(math.abs(after:tick_to_seconds(tick) - seconds)
+            <= seconds * 1e-12).to.be_true()
+        end
+        expect(MidiFile.from_bytes(result:__tobytes()) == result).to.be_true()
+      end
+    end
+  end)
+
+  it('should keep events after an End of Track event', function()
+    local track = midi.Track{
+      event.EndOfTrackEvent(5), event.MarkerEvent(0, 'after')}
+    for _, last in ipairs{event.SetTempoEvent(5), event.EndOfTrackEvent(5)} do
+      track.events:insert(last)
+      local result = smpte_file(0, 25, 40, {track}):to_ticks_per_quarter()
+      expect(result.tracks[1] == midi.Track{
+        event.SetTempoEvent(0, 1000000), event.MarkerEvent(5, 'after'),
+        event.EndOfTrackEvent(5)}).to.be_true()
+      table.remove(track.events)
+    end
+  end)
+
+  it('should not share events with the original', function()
+    for _, file in ipairs{
+      smpte_file(1, 25, 40, {notes()}), MidiFile{tracks = {notes()}},
+    } do
+      local copy = file:clone()
+      for _, changed in ipairs(file:to_ticks_per_quarter().tracks[1].events) do
+        changed.time_delta = 9
+      end
+      expect(file == copy).to.be_true()
+    end
+  end)
+
+  it('should give every pattern of a format 2 file its tempo', function()
+    local result = smpte_file(2, 25, 40, {notes(), midi.Track()})
+      :to_ticks_per_quarter()
+    expect(result.format).to.be_equal_to(2)
+    for pattern = 1, 2 do
+      expect(result:get_tempo_map(pattern):get_tempo(0))
+        .to.be_equal_to(1000000)
+    end
+    expect(math.abs(result:get_duration(1) - 1.015) < 1e-9).to.be_true()
+  end)
+
+  it('should only copy other files and accept those without tracks',
+  function()
+    local file = MidiFile{ticks = 96, tracks = {notes()}}
+    local result = file:to_ticks_per_quarter()
+    expect(result == file).to.be_true()  -- with its tempo
+    expect(rawequal(result, file)).to.be_false()
+    result = smpte_file(1, 24, 10, {}):to_ticks_per_quarter()
+    expect(result == MidiFile{ticks = 240}).to.be_true()
+  end)
+
+  it('should reject assigned fields that are invalid', function()
+    for field, message in pairs{
+      frame_rate = 'Invalid SMPTE frame rate: 0',
+      ticks_per_frame = 'Ticks per frame must be at least 1',
+    } do
+      local file = smpte_file(1, 25, 40, {})
+      file.ticks[field] = 0
+      local ok, problem = pcall(file.to_ticks_per_quarter, file)
+      expect(ok).to.be_false()
+      expect(problem:find(message, 1, true) ~= nil).to.be_true()
+    end
+  end)
+
+  it('should allow for a change of resolution', function()
+    local result = smpte_file(0, 25, 40, {notes()})
+      :to_ticks_per_quarter():change_resolution(500)
+    -- 1015 of 1000 ticks per second become 507.5 of 500, which is rounded.
+    expect(result:get_length()).to.be_equal_to(508)
+    expect(math.abs(result:get_duration() - 1.016) < 1e-9).to.be_true()
   end)
 end)
 

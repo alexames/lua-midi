@@ -36,6 +36,20 @@ function writeUInt32be(file, i)
       band(i, 0xFF)))
 end
 
+--- Write a 32-bit unsigned integer to a file in little-endian byte order.
+-- Used by the RIFF container of .rmi files.
+-- @param file file An open file handle for writing
+-- @param i number The integer to write (0 <= i <= 0xFFFFFFFF)
+function writeUInt32le(file, i)
+  assert(i >= 0 and i <= 0xFFFFFFFF, 'writeUInt32le: value out of range')
+  file:write(
+    string.char(
+      band(i, 0xFF),
+      band(rshift(i, 8), 0xFF),
+      band(rshift(i, 16), 0xFF),
+      band(rshift(i, 24), 0xFF)))
+end
+
 --- Write a 16-bit unsigned integer to a file in big-endian byte order.
 -- @param file file An open file handle for writing
 -- @param i number The integer to write (0 <= i <= 0xFFFF)

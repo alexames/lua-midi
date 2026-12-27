@@ -23,6 +23,19 @@ describe('MidiIoTests', function()
     expect(read).to.be_equal_to(0x12345678)
   end)
 
+  it('should write and read UInt32le correctly', function()
+    for value, bytes in pairs{
+      [0x12345678] = '\120\86\52\18', [0xFEDCBA98] = '\152\186\220\254',
+      [0] = '\0\0\0\0', [0xFFFFFFFF] = '\255\255\255\255',
+    } do
+      local written
+      io_util.writeUInt32le({write = function(_, s) written = s end}, value)
+      expect(written).to.be_equal_to(bytes)
+      expect(io_util.readUInt32le(io_util.string_reader(bytes)))
+        .to.be_equal_to(value)
+    end
+  end)
+
   it('should write and read UInt16be correctly', function()
     local buffer = {}
     local fake_file = {
@@ -154,6 +167,12 @@ describe('WriteRangeValidationTests', function()
   it('should reject writeUInt32be with negative value', function()
     local ok = pcall(io_util.writeUInt32be, null_file(), -1)
     expect(ok).to.be_falsy()
+  end)
+
+  it('should reject writeUInt32le with values out of range', function()
+    for _, value in ipairs{-1, 0x100000000} do
+      expect(pcall(io_util.writeUInt32le, null_file(), value)).to.be_false()
+    end
   end)
 
   it('should accept writeUInt32be at boundaries', function()
