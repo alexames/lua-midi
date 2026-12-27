@@ -31,6 +31,7 @@ local compat = require 'llx.compat'
 local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local midi_track = require 'lua-midi.track'
+local signature_map = require 'lua-midi.signature_map'
 local tempo_map = require 'lua-midi.tempo_map'
 local validation = require 'lua-midi.validation'
 
@@ -316,6 +317,15 @@ MidiFile = class 'MidiFile' {
       end
     end
     return tempo_map.TempoMap(self.ticks, changes)
+  end,
+
+  --- Get the time and key signatures over the course of the file.
+  -- The result does not follow later changes to the file.
+  -- @function MidiFile:get_signature_map
+  -- @param pattern number Pattern index (1-based), for format 2 only
+  -- @return SignatureMap Time and key signatures by absolute tick
+  get_signature_map = function(self, pattern)
+    return signature_map.SignatureMap(self:_simultaneous_tracks(pattern))
   end,
 
   --- Get the length of the file in ticks.

@@ -41,6 +41,13 @@ for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
 end
 
+-- Look up the signatures in effect at an absolute tick.
+-- For MIDI format 2, pass the 1-based pattern index to get_signature_map.
+local signatures = song:get_signature_map()
+local time = signatures:get_time_signature(480)
+local key = signatures:get_key_signature(480)
+print(time.numerator, time.denominator, key.sharps_flats, key.is_minor)
+
 -- Build a track from notes: start, duration, channel, number, velocity
 local melody = midi.Track.from_notes{
   midi.Note(0, 480, 0, 60, 100), midi.Note(480, 480, 0, 64, 100)}
