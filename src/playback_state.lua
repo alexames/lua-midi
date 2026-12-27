@@ -41,8 +41,9 @@ end
 -- @return table State with a method `advance(event, port)`, which returns
 --   {is_registered=, parameter=, value=, is_high=} if the event sets a
 --   parameter, and `selection(address)`, which returns the kind of the
---   selected one, 'rpn' or 'nrpn', and the bytes `msb` and `lsb` last sent
---   for either kind by its name. An address is port * 16 + channel.
+--   selected one, 'rpn', 'nrpn' or nil, and a table with the number of
+--   either kind: the bytes `msb` and `lsb`, as far as they were sent since
+--   the last Reset All Controllers. An address is port * 16 + channel.
 function new_parameter_state()
   local channels = {}
 
@@ -147,7 +148,8 @@ function events_in_effect(entries, start)
   local settings = {}
   local banks = {}
   local parameters = new_parameter_state()
-  local parameter_channels = {}  -- by address, the last entry for parameters
+  local parameter_entries = {}  -- by address, the last entry for parameters
+  local has_high_byte = {}  -- by the key of a parameter
   local channel_tracks = {}  -- by address, the first track using it
 
   local function set(key, entry, order, events)
@@ -196,21 +198,25 @@ function events_in_effect(entries, start)
       if change then
         local high, low = 99, 98
         if change.is_registered then high, low = 101, 100 end
-        set('parameter ' .. high .. ' ' .. change.parameter .. suffix,
-          entry, order, {
-            controller_event(entry, high, rshift(change.parameter, 7)),
-            controller_event(entry, low, band(change.parameter, 0x7F)),
-            controller_event(entry, 6, rshift(change.value, 7)),
-            controller_event(entry, 38, band(change.value, 0x7F)),
-          })
+        local key = 'parameter ' .. high .. ' ' .. change.parameter .. suffix
+        local events = {
+          controller_event(entry, high, rshift(change.parameter, 7)),
+          controller_event(entry, low, band(change.parameter, 0x7F)),
+        }
+        -- A high byte that was never sent is not known. Only a step can make
+        -- a value that needs one then.
+        has_high_byte[key] =
+          has_high_byte[key] or change.is_high or change.value > 0x7F
+        if has_high_byte[key] then
+          table.insert(events,
+            controller_event(entry, 6, rshift(change.value, 7)))
+        end
+        table.insert(events,
+          controller_event(entry, 38, band(change.value, 0x7F)))
+        set(key, entry, order, events)
       end
       if change or SELECTORS[number] then
-        local used = parameter_channels[address] or {}
-        parameter_channels[address] = used
-        used.entry = entry
-        if change then  -- a parameter of this kind will be repeated
-          used[change.is_registered and 'rpn' or 'nrpn'] = true
-        end
+        parameter_entries[address] = entry
       end
     end
   end
@@ -239,22 +245,21 @@ function events_in_effect(entries, start)
   end
 
   -- Setting parameters selects them, so send the numbers again that were
-  -- sent last, those of the kind that is selected at the end.
-  for address, used in pairs(parameter_channels) do
+  -- sent last, those of the kind that is selected at the end. There are none
+  -- after Reset All Controllers, which is repeated too.
+  for address, entry in pairs(parameter_entries) do
     local selected, sent = parameters:selection(address)
     local events = {}
     for _, kind in ipairs(
         selected == 'rpn' and {'nrpn', 'rpn'} or {'rpn', 'nrpn'}) do
       for _, byte in ipairs{'msb', 'lsb'} do
-        -- Reset All Controllers selects none, which is number 127, 127.
-        local value = sent[kind][byte] or used[kind] and 0x7F
-        if value then
+        if sent[kind][byte] then
           table.insert(events, controller_event(
-            used.entry, SELECTOR_NUMBERS[kind][byte], value))
+            entry, SELECTOR_NUMBERS[kind][byte], sent[kind][byte]))
         end
       end
     end
-    set('selection/' .. address, used.entry, #entries + 1 + address, events)
+    set('selection/' .. address, entry, #entries + 1 + address, events)
   end
 
   local ordered = {}
