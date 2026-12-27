@@ -88,6 +88,12 @@ local converted = song:to_ticks_per_quarter()  -- from SMPTE time division
 local lower = song:transpose(-30,
   {out_of_range = 'octave', key_signatures = true})
 
+-- Change notes without touching anything else, or leave some out with nil
+local staccato = song:map_notes(function(note)
+  note.duration = math.ceil(note.duration / 2)
+  return note
+end)
+
 -- Add, remove, join and repeat; these return new tracks and files too
 local marked = track:insert(960, midi.event.MarkerEvent(0, 'Chorus'))
 local without_bends = song:filter(function(event, tick)
