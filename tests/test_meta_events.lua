@@ -686,7 +686,7 @@ describe('SetterValidationTests', function()
 
   it('should accept set_offset at boundary values', function()
     local s = SMPTEOffsetEvent(0, {})
-    s:set_offset(23, 59, 59, 29, 99)
+    s:set_offset(23, 59, 59, 29, 99, 30)
     expect(s.hours).to.be_equal_to(23)
     expect(s.minutes).to.be_equal_to(59)
     expect(s.seconds).to.be_equal_to(59)
