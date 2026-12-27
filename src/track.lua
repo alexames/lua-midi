@@ -140,15 +140,36 @@ local function _is_information(event)
     and event.class ~= midi_event.PortChannelPrefixEvent
 end
 
+--- Tell for which entries one that could get a channel prefix but has none
+-- is still to come, or is the entry itself, at the same tick and before the
+-- next channel event.
+-- @return table Array of booleans
+-- @local
+local function _find_unprefixed(entries)
+  local is_ahead = {}
+  local tick
+  local is_any = false
+  for i = #entries, 1, -1 do
+    local entry = entries[i]
+    if entry.tick ~= tick or entry.event.channel then is_any = false end
+    tick = entry.tick
+    is_any = is_any or _takes_prefix(entry.event) and not entry.prefix
+    is_ahead[i] = is_any
+  end
+  return is_ahead
+end
+
 --- Put entries that have no channel prefix ahead of those that do.
--- Only a channel event ends a prefix, so an entry without one must not
--- follow an entry with one until then. This reorders the entries of a tick
--- between two channel events, but keeps the order of either kind and of
--- everything that is sent to a device.
+-- Only a channel event ends a prefix, so an entry that could get one but has
+-- none must not follow an entry with one until then. This reorders the
+-- entries of a tick between two channel events up to the last of the former,
+-- but keeps the order of either kind and of everything that is sent to a
+-- device.
 -- @param entries table Array of entries in order
 -- @return table A new array of the same entries
 -- @local
 local function _unprefixed_first(entries)
+  local is_ahead = _find_unprefixed(entries)
   local ordered, held = {}, {}
   local is_sending_held = false
   local tick
@@ -156,8 +177,8 @@ local function _unprefixed_first(entries)
     for _, entry in ipairs(held) do table.insert(ordered, entry) end
     held, is_sending_held = {}, false
   end
-  for _, entry in ipairs(entries) do
-    if entry.tick ~= tick or entry.event.channel then release() end
+  for i, entry in ipairs(entries) do
+    if entry.tick ~= tick or not is_ahead[i] then release() end
     tick = entry.tick
     local is_sent = not _is_information(entry.event)
     if entry.prefix or entry.event.class == midi_event.PrefixAssignmentEvent
@@ -195,6 +216,36 @@ local function _restore_routing(entries)
     add(entry.tick, entry.event)
   end
   return restored
+end
+
+--- Leave out MIDI Port events that make no difference to what is sent.
+-- @param entries table Array of entries in order, given by
+--   `_restore_routing`
+-- @return table A new array of the entries that are left
+-- @local
+local function _without_idle_ports(entries)
+  local kept = {}
+  local port = 0
+  local last  -- index of a Port event that nothing was sent after so far
+  for _, entry in ipairs(entries) do
+    local event = entry.event
+    if event.class == midi_event.PortChannelPrefixEvent then
+      if event:get_port() then
+        if last then table.remove(kept, last) end
+        table.insert(kept, entry)
+        last = #kept
+      end
+    else
+      if last and _takes_port(event) then
+        local new_port = kept[last].event:get_port()
+        if new_port == port then table.remove(kept, last) end
+        port, last = new_port, nil
+      end
+      table.insert(kept, entry)
+    end
+  end
+  if last then table.remove(kept, last) end
+  return kept
 end
 
 --- Get the number of the note of an event.
@@ -1111,8 +1162,8 @@ Track = class 'Track' {
   -- channel event, so text without one is put before text of the same tick
   -- that has one. It still gets the prefix of text at an earlier tick if no
   -- channel event lies between them, or if moving it would reorder system
-  -- exclusive events or other messages. Prefix events that no text or system
-  -- exclusive event needs are left out.
+  -- exclusive events or other messages. MIDI Port and Channel Prefix events
+  -- that make no difference are left out.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
@@ -1131,7 +1182,8 @@ Track = class 'Track' {
     end
     table.insert(merged,
       {tick = length, event = midi_event.EndOfTrackEvent(0)})
-    return Track.from_absolute(_restore_routing(_sorted(merged)))
+    return Track.from_absolute(
+      _without_idle_ports(_restore_routing(_sorted(merged))))
   end,
 
   --- Add events at a tick.
@@ -1173,7 +1225,8 @@ Track = class 'Track' {
   --- Keep only some of the events.
   -- The others stay at their ticks, and the track keeps its length. End of
   -- Track events are not passed to the function. Without the channel events
-  -- that are removed, a MIDI Channel Prefix may last until later text.
+  -- that are removed, the MIDI Channel Prefix of a text can last until later
+  -- text. One that would only apply to later text then is left out.
   -- @function Track:filter
   -- @param predicate function Called with each event and its absolute tick;
   --   returns whether to keep the event
@@ -1193,7 +1246,8 @@ Track = class 'Track' {
       if not entry.is_dropped then table.insert(kept, entry) end
     end
     table.insert(kept, {tick = self:get_length(), event = EndOfTrackEvent(0)})
-    return Track.from_absolute(_restore_routing(kept))
+    return Track.from_absolute(
+      _restore_routing(_without_wrong_prefixes(kept)))
   end,
 
   --- Join tracks so that each starts where the one before ends.
@@ -1320,7 +1374,7 @@ Track = class 'Track' {
   --- Split the track by channel.
   -- All of the new tracks have the length of this one. Text and system
   -- exclusive events with a MIDI Channel Prefix go to the track of that
-  -- channel, and each track is given the MIDI Port events it needs.
+  -- channel, and each track is only given the MIDI Port events it needs.
   --
   -- The tracks are played one after the other at each tick. A system message
   -- goes to another track where it has to, so that its port still gets it in
@@ -1349,7 +1403,8 @@ Track = class 'Track' {
       if channel == -1 or #group > 0 then
         table.insert(group,
           {tick = length, event = midi_event.EndOfTrackEvent(0)})
-        table.insert(tracks, Track.from_absolute(_restore_routing(group)))
+        table.insert(tracks, Track.from_absolute(
+          _without_idle_ports(_restore_routing(group))))
       end
     end
     return tracks
@@ -1427,7 +1482,7 @@ Track = class 'Track' {
   -- Other events stay in place, but a note off that ends no note of the track
   -- stays between the same notes of its pitch. MIDI Port and Channel Prefix
   -- events are added where moved notes need them. Without the notes that are
-  -- moved away, a Channel Prefix may last until later text.
+  -- moved away, the prefix of a text can last until later text; see `filter`.
   -- @function Track:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings: `strength`, how far to move
@@ -1499,8 +1554,8 @@ Track = class 'Track' {
     for _, entry in ipairs(entries) do
       if not entry.is_dropped then table.insert(kept, entry) end
     end
-    return Track.from_absolute(
-      _restore_routing(_ends_first(_sorted(kept), note_pairs)))
+    return Track.from_absolute(_restore_routing(_without_wrong_prefixes(
+      _ends_first(_sorted(kept), note_pairs))))
   end,
 
   --- Multiply the ticks of every event by a factor.
@@ -1658,7 +1713,8 @@ Track = class 'Track' {
         event = EndOfTrackEvent(0),
       })
       table.insert(sliced,
-        Track.from_absolute(_restore_routing(_sorted(part))))
+        Track.from_absolute(_restore_routing(_without_wrong_prefixes(
+          _sorted(part)))))
     end
     return sliced
   end,

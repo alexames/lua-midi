@@ -1186,6 +1186,10 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Move the notes of every track towards a grid; see `Track:quantize`.
+  -- Each track is changed on its own. Where several play the same pitch of a
+  -- channel, a note of one can come to end a note of another too early. To
+  -- take care of these notes together, convert the file to format 0 first;
+  -- see `to_format_0`.
   -- @function MidiFile:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings
@@ -1197,7 +1201,8 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Change the number of ticks per quarter note, keeping the timing.
-  -- See `Track:scale_ticks` for how ticks are rounded.
+  -- See `Track:scale_ticks` for how ticks are rounded, and `quantize` for
+  -- tracks that play the same notes.
   -- @function MidiFile:change_resolution
   -- @param ticks number New number of ticks per quarter note
   -- @return MidiFile A new MIDI file

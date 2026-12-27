@@ -174,8 +174,7 @@ describe('Ports and channel prefixes', function()
       prefix(0, 4), text(0, 'four'), on(1, 3, 60, 1), on(0, 4, 60, 1),
     }:split_channels()
     expect(#tracks).to.be_equal_to(3)
-    expect(tracks[1] == Track{port(0, 1), event.SetTempoEvent(0), END(1)})
-      .to.be_true()
+    expect(tracks[1] == Track{event.SetTempoEvent(0), END(1)}).to.be_true()
     expect(tracks[2] == Track{
       prefix(0, 3), text(0, 'three'), port(1, 1), on(0, 3, 60, 1), END(0),
     }).to.be_true()
