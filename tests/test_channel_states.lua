@@ -51,12 +51,61 @@ local function expect_state(states, expected, channel, port)
 end
 
 describe('Channel states', function()
-  it('should be empty at first', function()
+  it('should only change with events that set something', function()
     expect_state(ChannelStates(), '')
-    expect_state(states_after(
-      event.NoteBeginEvent(0, 0, 60, 1), event.NoteEndEvent(0, 0, 60, 0),
-      event.PolyphonicKeyPressureEvent(0, 0, 60, 1), event.TextEvent(0, 'a'),
-      event.SystemExclusiveEvent(0, {1}), event.TimingClockEvent(0)), '')
+    local states = ChannelStates()
+    for _, expected in ipairs{'', 'program=5 cc7=9 rpn0=256'} do
+      for _, e in ipairs{
+        event.NoteBeginEvent(0, 0, 60, 1), event.NoteEndEvent(0, 0, 60, 0),
+        event.PolyphonicKeyPressureEvent(0, 0, 60, 1),
+        event.TextEvent(0, 'a'), event.SetTempoEvent(0, 1),
+        event.SystemExclusiveEvent(0, {1}), midi.sysex.master_volume(0, 1),
+        event.TimingClockEvent(0), event.ActiveSensingEvent(0),
+      } do
+        states:advance(e)
+      end
+      expect_state(states, expected)
+      for _, e in ipairs{program(0, 0, 5), control(0, 7, 9),
+          control(0, 101, 0), control(0, 100, 0), control(0, 6, 2)} do
+        states:advance(e)
+      end
+    end
+  end)
+
+  it('should hold plain numbers', function()
+    local violin, volume = program(0, 0, 0), control(0, 0, 100)
+    violin.new_program_number = midi.instrument.violin
+    volume.controller_number = midi.controller.volume
+    local states = states_after(violin, volume)
+    expect_state(states, 'program=40 cc7=100')
+    states:advance(midi.sysex.gm_reset())
+    expect_state(states, '')
+    expect(midi.instrument.violin.value).to.be_equal_to(40)
+  end)
+
+  it('should be listed for the channels that are used', function()
+    local states = ChannelStates()
+    local function list()
+      local parts = {}
+      for channel, port, state in states:channels() do
+        table.insert(parts,
+          port .. '/' .. channel .. ' ' .. tostring(state.program))
+        expect(rawequal(state, states:get(channel, port))).to.be_true()
+      end
+      return table.concat(parts, ', ')
+    end
+    expect(list()).to.be_equal_to('')
+    states:get(3)
+    expect(list()).to.be_equal_to('')
+    states:advance(program(0, 0, 7), 255)
+    states:advance(program(0, 15, 6), 1)
+    states:advance(program(0, 15, 5))
+    states:advance(event.NoteBeginEvent(0, 2, 60, 1), 1)
+    states:advance(program(0, 0, 4), 1)
+    expect(list()).to.be_equal_to('0/15 5, 1/0 4, 1/2 nil, 1/15 6, 255/0 7')
+    states:advance(midi.sysex.gm_reset(), 1)
+    expect(list())
+      .to.be_equal_to('0/15 5, 1/0 nil, 1/2 nil, 1/15 nil, 255/0 7')
   end)
 
   it('should hold what was sent last', function()
@@ -157,7 +206,28 @@ describe('Channel states', function()
     end
     table.sort(changed)
     expect(table.concat(changed, ' ')).to.be_equal_to('1 11 64 65 66 67')
-    expect_state(states, '', 1)
+  end)
+
+  it('should be reset for one channel only', function()
+    local states = ChannelStates()
+    for channel = 0, 1 do
+      for _, e in ipairs{
+        bend(0, channel, 5), pressure(0, channel, 6), control(channel, 1, 7),
+        control(channel, 101, 0), control(channel, 100, 0),
+        control(channel, 6, 1),
+      } do
+        states:advance(e)
+      end
+    end
+    states:advance(control(0, 121, 0))
+    -- Channel 1 still has the parameter selected, and channel 0 its value.
+    states:advance(control(0, 96, 0))
+    states:advance(control(1, 96, 0))
+    expect_state(states, 'pitch_bend=5 pressure=6 cc1=7 rpn0=129', 1)
+    states:advance(control(0, 101, 0))
+    states:advance(control(0, 100, 0))
+    states:advance(control(0, 96, 0))
+    expect(states:get(0).registered_parameters[0]).to.be_equal_to(129)
   end)
 
   it('should be forgotten when the device is reset', function()
@@ -168,6 +238,7 @@ describe('Channel states', function()
       local states = ChannelStates()
       local state = states:get(0)
       local controllers = state.controllers
+      state.extra = {1}
       for port = 0, 1 do
         for _, e in ipairs{
           control(0, 0, 1), program(0, 0, 5), bend(0, 0, 0),
@@ -192,6 +263,11 @@ describe('Channel states', function()
       expect_state(states, 'cc7=4')
       expect(controllers[7]).to.be_equal_to(4)
       expect(states:get(0, 1).registered_parameters[0]).to.be_equal_to(384)
+      -- What does not belong to it is left alone.
+      expect(state.extra[1]).to.be_equal_to(1)
+      states:advance(reset, 1)
+      expect_state(states, '', 0, 1)
+      expect_state(states, 'cc7=4')
     end
   end)
 
@@ -238,7 +314,20 @@ describe('Channel states of a file', function()
     file.format = 2
     expect_state(file:get_channel_states(50, 1), 'program=2')
     expect_state(file:get_channel_states(50, 2), 'program=4 cc7=9')
-    expect(pcall(file.get_channel_states, file, 50)).to.be_false()
+    expect_state(file:get_channel_states(50, -1), 'program=4 cc7=9')
+    local ok, message = pcall(function()
+      file:get_channel_states(50)
+      return true
+    end)
+    expect(ok).to.be_false()
+    expect(message:match('test_channel_states%.lua:%d+: Format 2 files need'))
+      .to.be_truthy()
+  end)
+
+  it('should not need a valid division', function()
+    local file = song()
+    file.ticks = 0
+    expect_state(file:get_channel_states(0), 'program=1')
   end)
 
   it('should need a tick', function()

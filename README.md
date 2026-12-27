@@ -56,10 +56,11 @@ local signature = song:get_time_signature_map():get(960)
 print(signature.numerator, signature.denominator)
 print(song:get_key_signature_map():get(960).sharps_flats)
 
--- Look up the program, controllers and pitch bend of channel 0 at a tick
-local state = song:get_channel_states(960):get(0)
-print(state.program, state.controllers[midi.controller.volume.value],
-  state.pitch_bend)
+-- Look up the programs, controllers and pitch bends in effect at a tick
+for channel, port, state in song:get_channel_states(960):channels() do
+  print(channel, state.program, state.pitch_bend,
+    state.controllers[midi.controller.volume.value])
+end
 
 -- Name notes and keys; note 60 is C4
 print(midi.note_name(61), midi.note_number('Eb3'), midi.key_name(-2, false))

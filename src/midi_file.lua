@@ -874,14 +874,17 @@ MidiFile = class 'MidiFile' {
   -- @param pattern number Pattern index (1-based), for format 2 only
   -- @return ChannelStates The settings
   -- @usage
-  -- local state = song:get_channel_states(960):get(0)
-  -- print(state.program, state.controllers[midi.controller.volume.value])
+  -- for channel, port, state in song:get_channel_states(960):channels() do
+  --   print(channel, state.program,
+  --     state.controllers[midi.controller.volume.value])
+  -- end
   get_channel_states = function(self, tick, pattern)
     assert(type(tick) == 'number', 'Tick must be a number')
     local states = channel_states.ChannelStates()
-    for _, event, event_tick, _, port in self:playback_events(pattern) do
-      if event_tick > tick then break end
-      states:advance(event, port)
+    local entries = _in_playing_order(self:_simultaneous_tracks(pattern))
+    for _, entry in ipairs(entries) do
+      if entry.tick > tick then break end
+      states:advance(entry.event, entry.port)
     end
     return states
   end,

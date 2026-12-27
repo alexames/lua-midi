@@ -6,9 +6,11 @@
 -- @copyright 2026 Alexander Ames
 -- @license MIT
 -- @usage
--- -- Look up how channel 0 is set at a tick
--- local state = song:get_channel_states(960):get(0)
--- print(state.program, state.controllers[midi.controller.volume.value])
+-- -- Look up how the channels are set at a tick
+-- for channel, port, state in song:get_channel_states(960):channels() do
+--   print(channel, state.program,
+--     state.controllers[midi.controller.volume.value])
+-- end
 --
 -- -- Follow the channels while a song is played
 -- local states = midi.ChannelStates()
@@ -24,6 +26,13 @@ local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
 local class = llx.class
+
+-- The fields of a state: those that hold a number, and those that hold a
+-- table by the number of a controller or parameter
+local NUMBERS = {'program', 'bank_msb', 'bank_lsb', 'pitch_bend', 'pressure'}
+local TABLES = {
+  'controllers', 'registered_parameters', 'non_registered_parameters',
+}
 
 local RESET_ALL_CONTROLLERS = 121
 
@@ -58,11 +67,13 @@ end
 --   controllers 0 and 32 when it was chosen
 -- * `controllers`: table with the value of each controller by its number.
 --   Channel mode messages (120-127), those that set parameters (6, 38, 96-101)
---   and those that apply to a single note (84, 88) are left out.
+--   and those that apply to a single note (84, 88) are left out. A new high
+--   byte (1-31) sets the low byte (33-63) to 0 if that was sent.
 -- * `pitch_bend`: pitch bend (0-16383), 8192 in the center
 -- * `pressure`: channel pressure (0-127)
 -- * `registered_parameters` and `non_registered_parameters`: tables with the
---   14-bit value of each parameter by its number
+--   14-bit value of each parameter by its number; see
+--   `controller.parameter_changes`
 --
 -- @type ChannelStates
 ChannelStates = class 'ChannelStates' {
@@ -70,7 +81,29 @@ ChannelStates = class 'ChannelStates' {
   -- @function ChannelStates:__init
   __init = function(self)
     self._states = {}  -- by address, which is port * 16 + channel
+    self._is_used = {}  -- by address
     self._parameters = {}  -- by port
+  end,
+
+  --- Go through the channels that events were sent to.
+  -- @function ChannelStates:channels
+  -- @return function Iterator over each channel, its port and its state, see
+  --   `get`, in the order of the ports and channels
+  -- @usage
+  -- for channel, port, state in states:channels() do
+  --   print(channel, port, state.program)
+  -- end
+  channels = function(self)
+    local addresses = {}
+    for address in pairs(self._is_used) do table.insert(addresses, address) end
+    table.sort(addresses)
+    local i = 0
+    return function()
+      i = i + 1
+      local address = addresses[i]
+      if not address then return nil end
+      return address % 16, math.floor(address / 16), self._states[address]
+    end
   end,
 
   --- Get the state of a channel.
@@ -85,11 +118,8 @@ ChannelStates = class 'ChannelStates' {
     local address = port * 16 + channel
     local state = self._states[address]
     if not state then
-      state = {
-        controllers = {},
-        registered_parameters = {},
-        non_registered_parameters = {},
-      }
+      state = {}
+      for _, field in ipairs(TABLES) do state[field] = {} end
       self._states[address] = state
     end
     return state
@@ -97,10 +127,10 @@ ChannelStates = class 'ChannelStates' {
 
   --- Follow an event.
   -- Reset All Controllers sets modulation and the pedals (controllers 1 and
-  -- 64 to 67) and the pressure to 0, expression to 127, and the pitch bend to
-  -- its center; some devices reset other controllers too. After a message
-  -- that resets the device (see `sysex.is_reset`) or a System Reset, nothing
-  -- is known about the channels of the port.
+  -- 64 to 67) and the pressure to 0, expression (11) to 127, and the pitch
+  -- bend to its center, and deselects parameters. Some devices reset other
+  -- controllers too. After a message that resets the device (see
+  -- `sysex.is_reset`), nothing is known about the channels of the port.
   -- @function ChannelStates:advance
   -- @param event TimedEvent Any event; one that sets nothing is ignored
   -- @param port number MIDI port it is sent to (default 0)
@@ -108,8 +138,7 @@ ChannelStates = class 'ChannelStates' {
     port = port or 0
     if event.channel then
       self:_advance_channel(event, port)
-    elseif event.class == midi_event.SystemResetEvent
-        or sysex.is_reset(event) then
+    elseif sysex.is_reset(event) then
       self:_forget(port)
     end
   end,
@@ -118,9 +147,13 @@ ChannelStates = class 'ChannelStates' {
   -- @local
   _advance_channel = function(self, event, port)
     local state = self:get(event.channel, port)
+    self._is_used[port * 16 + event.channel] = true
     local controllers = state.controllers
     if event.class == midi_event.ProgramChangeEvent then
-      state.program = event.new_program_number
+      local program = event.new_program_number
+      -- It may be a member of an enum.
+      state.program =
+        type(program) == 'table' and llx.tointeger(program) or program
       state.bank_msb, state.bank_lsb = controllers[0], controllers[32]
     elseif event.class == midi_event.PitchWheelChangeEvent then
       state.pitch_bend = event.value
@@ -156,11 +189,11 @@ ChannelStates = class 'ChannelStates' {
     self._parameters[port] = nil
     for channel = 0, 15 do
       local state = self._states[port * 16 + channel]
-      for field, value in pairs(state or {}) do
-        if type(value) == 'table' then
-          for number in pairs(value) do value[number] = nil end
-        else
-          state[field] = nil
+      if state then
+        for _, field in ipairs(NUMBERS) do state[field] = nil end
+        -- The tables may be in use elsewhere, so they are emptied.
+        for _, field in ipairs(TABLES) do
+          for number in pairs(state[field]) do state[field][number] = nil end
         end
       end
     end
