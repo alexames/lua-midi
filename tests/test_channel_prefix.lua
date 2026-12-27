@@ -41,6 +41,18 @@ describe('Slicing', function()
   end)
 end)
 
+describe('Slicing channels with settings', function()
+  it('should end the prefix of a name', function()
+    local program = event.ProgramChangeEvent
+    expect_track(Track{
+      program(0, 1, 5), prefix(0, 1), name(0, 'Bass'), on(1, 1, 40, 1),
+      off(1, 1, 40, 0), text(10, 'end'), END(0),
+    }:slice(5), Track{
+      prefix(0, 1), name(0, 'Bass'), program(0, 1, 5), text(7, 'end'), END(0),
+    })
+  end)
+end)
+
 describe('Merging', function()
   local named = Track{prefix(0, 3), name(0, 'A'), on(9, 3, 60, 1), END(0)}
 
@@ -53,6 +65,29 @@ describe('Merging', function()
     local split = merged:split_channels()
     expect_track(split[1], Track{text(0, 'B'), text(9, 'C'), END(0)})
     expect_track(split[2], named)
+  end)
+
+  it('should not reorder what is sent to a device', function()
+    local sysex = event.SystemExclusiveEvent
+    expect_track(Track.merge{
+      Track{prefix(0, 0), sysex(0, {1})},
+      Track{text(0, 'a'), sysex(0, {2, 3}), on(0, 0, 60, 1)},
+    }, Track{
+      text(0, 'a'), prefix(0, 0), sysex(0, {1}), sysex(0, {2, 3}),
+      on(0, 0, 60, 1), END(0)})
+    local track = Track{
+      prefix(0, 0), sysex(0, {1}), event.SongSelectEvent(0, 5),
+      event.PortChannelPrefixEvent(0, 1), sysex(0, {1, 2}),
+      event.StartEvent(0), END(0)}
+    expect_track(Track.merge{track}, track)
+    expect_track(track:slice(0), track)
+  end)
+
+  it('should keep the prefix of unknown meta events', function()
+    local track = Track{
+      prefix(0, 3), event.MetaEvent(0, {1}, 0x0A), on(1, 3, 60, 1), END(0)}
+    expect_track(Track.merge{track}, track)
+    expect_track(track:split_channels()[2], track)
   end)
 
   it('should keep text in place around channel events', function()

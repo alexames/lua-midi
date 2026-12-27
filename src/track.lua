@@ -82,6 +82,7 @@ end
 -- @local
 local function _takes_prefix(event)
   return midi_event.TextMetaEvent:__isinstance(event)
+    or event.class == midi_event.MetaEvent  -- of an unknown type
     or event.class == midi_event.SequencerSpecificEvent
     or event.class == midi_event.SystemExclusiveEvent
     or event.class == midi_event.EscapeEvent
@@ -133,27 +134,39 @@ local function _record_routing(entries)
   return entries
 end
 
+--- Whether an event is information in a file, not sent to a device.
+-- @local
+local function _is_information(event)
+  return midi_event.MetaEvent:__isinstance(event)
+    and event.class ~= midi_event.PortChannelPrefixEvent
+end
+
 --- Put entries that have no channel prefix ahead of those that do.
 -- Only a channel event ends a prefix, so an entry without one must not
--- follow an entry with one until then. The entries of a tick between two
--- channel events are reordered; the order of either kind is kept.
+-- follow an entry with one until then. This reorders the entries of a tick
+-- between two channel events, but keeps the order of either kind and of
+-- everything that is sent to a device.
 -- @param entries table Array of entries in order
 -- @return table A new array of the same entries
 -- @local
 local function _unprefixed_first(entries)
   local ordered, held = {}, {}
+  local is_sending_held = false
   local tick
   local function release()
     for _, entry in ipairs(held) do table.insert(ordered, entry) end
-    held = {}
+    held, is_sending_held = {}, false
   end
   for _, entry in ipairs(entries) do
     if entry.tick ~= tick or entry.event.channel then release() end
     tick = entry.tick
+    local is_sent = not _is_information(entry.event)
     if entry.prefix or entry.event.class == midi_event.PrefixAssignmentEvent
     then
       table.insert(held, entry)
+      is_sending_held = is_sending_held or is_sent
     else
+      if is_sent and is_sending_held then release() end
       table.insert(ordered, entry)
     end
   end
@@ -393,7 +406,8 @@ Track = class 'Track' {
   -- that differ in them are interleaved. A prefix lasts until the next
   -- channel event, so text without one is put before text of the same tick
   -- that has one. It still gets the prefix of text at an earlier tick if no
-  -- channel event lies between them.
+  -- channel event lies between them. Prefix events that no text or system
+  -- exclusive event needs are left out.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
@@ -687,7 +701,9 @@ Track = class 'Track' {
   --     repeated there: tempo, time and key signature, track and instrument
   --     name, and for each channel the program with its bank, controllers,
   --     parameters (RPN and NRPN), pitch bend and channel pressure. System
-  --     exclusive messages are not repeated.
+  --     exclusive messages are not repeated. Instrument names are repeated
+  --     for each MIDI Channel Prefix. The last prefix also applies to later
+  --     text if no channel event lies between them.
   -- @return Track A new track
   slice = function(self, start, finish, options)
     return Track._slice_together({self}, start, finish, options)[1]
