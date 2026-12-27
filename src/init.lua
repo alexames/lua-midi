@@ -8,6 +8,8 @@
 -- * `lua-midi.tempo_map` - Conversion between ticks and seconds
 -- * `lua-midi.event_map` - Lookup of time and key signatures by tick
 -- * `lua-midi.measure_map` - Conversion between ticks and measures and beats
+-- * `lua-midi.channel_states` - Programs, controllers and other settings of
+--   the channels at a tick
 -- * `lua-midi.event` - All MIDI event classes (available as `midi.event.*`)
 -- * `lua-midi.message` - Conversion of events to and from live MIDI bytes
 -- * `lua-midi.sysex` - Common SysEx messages (available as `midi.sysex.*`)
@@ -42,6 +44,7 @@ return llx.contextlib.with(llx.lock_global_table(), function()
     require 'lua-midi.tempo_map',
     require 'lua-midi.event_map',
     require 'lua-midi.measure_map',
+    require 'lua-midi.channel_states',
     require 'lua-midi.message',
     require 'lua-midi.instrument',
     require 'lua-midi.percussion',

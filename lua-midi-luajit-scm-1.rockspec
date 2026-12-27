@@ -39,6 +39,7 @@ build = {
    type = "builtin",
    modules = {
       ["lua-midi"] = "src/init.lua",
+      ["lua-midi.channel_states"] = "src/channel_states.lua",
       ["lua-midi.controller"] = "src/controller.lua",
       ["lua-midi.event"] = "src/event.lua",
       ["lua-midi.event_map"] = "src/event_map.lua",
