@@ -43,15 +43,29 @@ local function _new_context()
   return { previous_command_byte = 0 }
 end
 
+-- Types of the meta events that apply to what follows them
+local IS_ROUTING_TYPE = {
+  [midi_event.PortChannelPrefixEvent.meta_command] = true,
+  [midi_event.PrefixAssignmentEvent.meta_command] = true,
+}
+
 --- List the events of a track with their absolute ticks.
+-- MIDI Port and Channel Prefix events that are plain meta events are replaced
+-- by events of the class for their type.
 -- @return table Array of {tick=, event=}
 -- @local
 local function _entries(track)
+  local MetaEvent = midi_event.MetaEvent
   local entries = {}
   local tick = 0
   for i, event in ipairs(track.events) do
     tick = tick + event.time_delta
-    entries[i] = {tick = tick, event = event}
+    local entry = {tick = tick, event = event}
+    if event.class == MetaEvent and IS_ROUTING_TYPE[event.meta_command] then
+      entry.event =
+        MetaEvent.types[event.meta_command](event.time_delta, event.data)
+    end
+    entries[i] = entry
   end
   return entries
 end
@@ -140,6 +154,23 @@ local function _is_information(event)
     and event.class ~= midi_event.PortChannelPrefixEvent
 end
 
+--- Whether an entry has a channel prefix, or its event starts one.
+-- @local
+local function _has_prefix(entry)
+  return entry.prefix ~= nil
+    or entry.event.class == midi_event.PrefixAssignmentEvent
+      and entry.event:get_channel() ~= nil
+end
+
+--- Whether any of some entries has a channel prefix or starts one.
+-- @local
+local function _is_any_prefixed(entries)
+  for _, entry in ipairs(entries) do
+    if _has_prefix(entry) then return true end
+  end
+  return false
+end
+
 --- Tell for which entries one that could get a channel prefix but has none
 -- is still to come, or is the entry itself, at the same tick and before the
 -- next channel event.
@@ -166,31 +197,29 @@ end
 -- but keeps the order of either kind and of everything that is sent to a
 -- device.
 -- @param entries table Array of entries in order
--- @return table A new array of the same entries
+-- @return table Array of the same entries
 -- @local
 local function _unprefixed_first(entries)
+  if not _is_any_prefixed(entries) then return entries end
   local is_ahead = _find_unprefixed(entries)
   local ordered, held = {}, {}
   local is_sending_held = false
   local tick
-  local function release()
-    for _, entry in ipairs(held) do table.insert(ordered, entry) end
-    held, is_sending_held = {}, false
-  end
   for i, entry in ipairs(entries) do
-    if entry.tick ~= tick or not is_ahead[i] then release() end
+    if #held > 0 and (entry.tick ~= tick or not is_ahead[i]) then
+      for _, other in ipairs(held) do table.insert(ordered, other) end
+      held, is_sending_held = {}, false
+    end
     tick = entry.tick
     local is_sent = not _is_information(entry.event)
-    if entry.prefix or entry.event.class == midi_event.PrefixAssignmentEvent
-    then
+    if _has_prefix(entry) or is_sent and is_sending_held then
       table.insert(held, entry)
       is_sending_held = is_sending_held or is_sent
     else
-      if is_sent and is_sending_held then release() end
       table.insert(ordered, entry)
     end
   end
-  release()
+  for _, other in ipairs(held) do table.insert(ordered, other) end
   return ordered
 end
 
@@ -884,12 +913,15 @@ local function _arrange_notes(entries)
 end
 
 --- Leave out MIDI Channel Prefix events that now apply to an entry that had
--- no prefix, as the channel events that ended their effect are gone.
--- @param entries table Array of entries in order, with their routing
--- @return table A new array of the entries that are left, in the order that
+-- no prefix, as the channel events that ended their effect are gone or come
+-- after it.
+-- @param entries table Array of entries in order, with their routing. Those
+--   with `is_added` stay.
+-- @return table Array of the entries that are left, in the order that
 --   `_restore_routing` gives them
 -- @local
 local function _without_wrong_prefixes(entries)
+  if not _is_any_prefixed(entries) then return entries end
   local ordered = _unprefixed_first(entries)
   local is_wrong = false  -- whether a prefix event would be here
   for i = #ordered, 1, -1 do
@@ -897,6 +929,7 @@ local function _without_wrong_prefixes(entries)
     local event = entry.event
     if event.class == midi_event.PrefixAssignmentEvent then
       entry.is_dropped = is_wrong and event:get_channel() ~= nil
+        and not entry.is_added
     elseif event.channel then
       is_wrong = false
     elseif _takes_prefix(event) then
@@ -1161,9 +1194,9 @@ Track = class 'Track' {
   -- that differ in them are interleaved. A prefix lasts until the next
   -- channel event, so text without one is put before text of the same tick
   -- that has one. It still gets the prefix of text at an earlier tick if no
-  -- channel event lies between them, or if moving it would reorder system
-  -- exclusive events or other messages. MIDI Port and Channel Prefix events
-  -- that make no difference are left out.
+  -- channel event lies between them. So does a system exclusive event, and at
+  -- the same tick too, as what is sent keeps its order. MIDI Port and Channel
+  -- Prefix events that make no difference are left out.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
@@ -1188,9 +1221,10 @@ Track = class 'Track' {
 
   --- Add events at a tick.
   -- They are put after those the track has at that tick, except that text
-  -- goes before text with a MIDI Channel Prefix. They are sent to the MIDI
-  -- port in effect there unless they include a MIDI Port event. The track
-  -- gets longer if needed.
+  -- goes before text with a MIDI Channel Prefix. It still gets the prefix of
+  -- text at an earlier tick if no channel event lies between them. The events
+  -- are sent to the MIDI port in effect there unless they include a MIDI Port
+  -- event. The track gets longer if needed.
   -- @function Track:insert
   -- @param tick number Absolute tick that the delta times of the events
   --   count from
@@ -1209,6 +1243,7 @@ Track = class 'Track' {
     local routing, i = _new_routing(), 1
     local has_port = false
     for _, entry in ipairs(_record_routing(added)) do
+      entry.is_added = true
       entry.tick = entry.tick + tick
       has_port = has_port
         or entry.event.class == midi_event.PortChannelPrefixEvent
@@ -1219,7 +1254,8 @@ Track = class 'Track' {
       if entry.port and not has_port then entry.port = routing.port or 0 end
     end
     for _, entry in ipairs(added) do table.insert(entries, entry) end
-    return Track.from_absolute(_restore_routing(_sorted(entries)))
+    return Track.from_absolute(
+      _restore_routing(_without_wrong_prefixes(_sorted(entries))))
   end,
 
   --- Keep only some of the events.

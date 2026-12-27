@@ -88,7 +88,7 @@ local melody = midi.Track.from_notes{
 local is_violin = violin.new_program_number == midi.instrument.violin.value
 
 -- Edit; each of these returns a new file
-local edited = song:transpose(2):quantize(120):to_format_0()
+local edited = song:transpose(2):to_format_0():quantize(120)
 local finer = song:change_resolution(960)
 local converted = song:to_ticks_per_quarter()  -- from SMPTE time division
 local lower = song:transpose(-30,
