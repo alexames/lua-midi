@@ -907,6 +907,22 @@ MidiFile = class 'MidiFile' {
     end)
   end,
 
+  --- Change the notes of every track and leave everything else as it is; see
+  -- `Track:map_notes`.
+  -- @function MidiFile:map_notes
+  -- @param transform function Called with a `Note` and the index of its
+  --   track; returns a `Note`, or nil to leave the note out
+  -- @return MidiFile A new MIDI file
+  map_notes = function(self, transform)
+    local index = 0
+    return self:_map_tracks(function(track)
+      index = index + 1
+      return track:map_notes(function(note)
+        return transform(note, index)
+      end)
+    end)
+  end,
+
   --- Move the notes of every track towards a grid; see `Track:quantize`.
   -- @function MidiFile:quantize
   -- @param grid number Grid spacing in ticks

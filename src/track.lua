@@ -366,6 +366,12 @@ local function _split_by_channel(entries)
   return channels
 end
 
+--- Get the number that stands for the port, channel and number of a note.
+-- @local
+local function _note_key(port, event)
+  return (port * 16 + event.channel) * 128 + _note_number(event)
+end
+
 --- Pair the note on and note off events among a track's entries.
 -- A note off ends the oldest sounding note of its port, channel and number.
 -- @return table Array of notes by start. Each has its entries `on` and `off`
@@ -387,8 +393,7 @@ local function _pair_notes(entries)
     end
     local is_on = event.class == midi_event.NoteBeginEvent
     if is_on or event.class == midi_event.NoteEndEvent then
-      local note_number = _note_number(event)
-      local key = (port * 16 + event.channel) * 128 + note_number
+      local key = _note_key(port, event)
       local notes = by_key[key] or {first = 1}  -- the first one sounding
       by_key[key] = notes
       if is_on and event.velocity > 0 then
@@ -502,12 +507,49 @@ end
 
 --- Assert that a value is a whole, non-negative number of ticks.
 -- @local
-local function _assert_ticks(ticks, name)
+local function _assert_ticks(ticks, name, level)
   if type(ticks) ~= 'number' or not (ticks >= 0 and ticks < math.huge)
       or ticks % 1 ~= 0 then
     error(compat.format('%s must be a whole number of ticks from 0, got %s',
-      name, tostring(ticks)), 3)
+      name, tostring(ticks)), level or 3)
   end
+end
+
+--- Assert that the times of a note are valid and that it is not a note off.
+-- @local
+local function _assert_note(note)
+  _assert_ticks(note.start, 'Note start', 4)
+  _assert_ticks(note.duration, 'Note duration', 4)
+  if note.velocity == 0 then
+    error('The velocity of a note must be 1-127, got 0', 3)
+  end
+end
+
+--- Leave out note offs that ended no note before but would end one now.
+-- @param entries table Array of entries in playing order, with their ports
+-- @param strays table The note offs without a note; see `_pair_notes`
+-- @return table Array of the entries that are left
+-- @local
+local function _without_strays_in_notes(entries, strays)
+  if #strays == 0 then return entries end
+  local is_stray = {}
+  for _, stray in ipairs(strays) do is_stray[stray.off] = true end
+  local kept = {}
+  local sounding = {}  -- the number of notes by key
+  for _, entry in ipairs(entries) do
+    local event = entry.event
+    local is_on = event.class == midi_event.NoteBeginEvent
+    if is_on or event.class == midi_event.NoteEndEvent then
+      local key = _note_key(entry.port, event)
+      local count = sounding[key] or 0
+      if not is_stray[entry] then
+        sounding[key] = is_on and event.velocity > 0 and count + 1 or count - 1
+      end
+      entry.is_dropped = is_stray[entry] and count > 0
+    end
+    if not entry.is_dropped then table.insert(kept, entry) end
+  end
+  return kept
 end
 
 --- A note: a note on event together with the note off that ends it.
@@ -560,6 +602,100 @@ Note = class 'Note' {
       self.velocity)
   end,
 }
+
+--- Get the note that a pair of entries makes up; see `_pair_notes`.
+-- @param pair table The pair
+-- @param length number Length of the track, the end of a note without end
+-- @local
+local function _new_note(pair, length)
+  local event, off = pair.on.event, pair.off
+  return Note(pair.start, (pair.finish or length) - pair.start,
+    event.channel, pair.key % 128, event.velocity,
+    off and off.event.velocity or 0, off ~= nil, pair.port)
+end
+
+--- Write changed notes back to the entries of a track.
+-- Events that stay on their tick, port and channel keep their place. Others
+-- are moved: note offs before all else at their tick, note ons after it.
+-- @param entries table Array of entries with their ports; it is changed
+-- @param note_pairs table The notes among them, see `_pair_notes`, each with
+--   the `note` to write, or nil to leave it out
+-- @param length number Length of the new track
+-- @return table Array of entries in the order of their ticks
+-- @local
+local function _replace_notes(entries, note_pairs, length)
+  local starts, ends = {}, {}  -- the events that are moved
+  local new_pairs = {}
+  local is_any_dropped = false
+  for _, pair in ipairs(note_pairs) do
+    local note, on, off = pair.note, pair.on, pair.off
+    on.is_dropped = true
+    if off then off.is_dropped = true end
+    if note then
+      local finish = note.start + note.duration
+      local event = midi_event.NoteBeginEvent(
+        0, note.channel, note.note_number, note.velocity)
+      local key = _note_key(note.port, event)
+      local is_same_channel =
+        math.floor(key / 128) == math.floor(pair.key / 128)
+
+      local start = {tick = note.start, port = note.port, event = event}
+      local keeps_start = is_same_channel and note.start == pair.start
+      if keeps_start then
+        on.event, on.is_dropped, start = event, false, on
+      else
+        table.insert(starts, start)
+      end
+
+      local ending
+      if note.is_terminated ~= false or finish < length then
+        -- A note on with velocity 0 can stay one.
+        local is_note_on = off and note.release_velocity == 0
+          and off.event.class == midi_event.NoteBeginEvent
+        local event_class =
+          is_note_on and midi_event.NoteBeginEvent or midi_event.NoteEndEvent
+        event = event_class(
+          0, note.channel, note.note_number, note.release_velocity)
+        ending = {tick = finish, port = note.port, event = event}
+        if is_same_channel and finish == pair.finish
+            and (keeps_start or note.duration > 0) then
+          off.event, off.is_dropped, ending = event, false, off
+        elseif note.duration > 0 then
+          table.insert(ends, ending)
+        elseif keeps_start then
+          on.ending = ending  -- right after the note on
+        else
+          table.insert(starts, ending)
+        end
+      end
+
+      -- With another number, a note can come to meet any other one.
+      local is_same = key == pair.key
+      table.insert(new_pairs, {
+        key = key,
+        on = start,
+        off = note.duration > 0 and ending or nil,
+        start = is_same and pair.start or -1,
+        finish = is_same and pair.finish or math.huge,
+      })
+    end
+    is_any_dropped = is_any_dropped or on.is_dropped or off and off.is_dropped
+  end
+
+  local ordered = ends
+  for _, entry in ipairs(entries) do
+    -- Without the events that ended their effect, prefix events could apply
+    -- to more than before. They are added again where they are needed.
+    if not entry.is_dropped and not (is_any_dropped
+        and entry.event.class == midi_event.PrefixAssignmentEvent) then
+      table.insert(ordered, entry)
+      if entry.ending then table.insert(ordered, entry.ending) end
+    end
+  end
+  for _, entry in ipairs(starts) do table.insert(ordered, entry) end
+  table.insert(ordered, {tick = length, event = EndOfTrackEvent(0)})
+  return _ends_first(_sorted(ordered), new_pairs)
+end
 
 --- Track class representing a single MIDI track.
 -- A track contains a list of MIDI events with delta times.
@@ -657,11 +793,7 @@ Track = class 'Track' {
   from_notes = function(notes)
     local entries, starts = {}, {}
     for _, note in ipairs(notes) do
-      _assert_ticks(note.start, 'Note start')
-      _assert_ticks(note.duration, 'Note duration')
-      if note.velocity == 0 then
-        error('The velocity of a note must be 1-127, got 0', 2)
-      end
+      _assert_note(note)
       local finish = note.start + note.duration
       local ending = note.is_terminated
         and midi_event.NoteEndEvent(
@@ -692,18 +824,57 @@ Track = class 'Track' {
   -- velocity 0 counts as a note off.
   -- @return List List of `Note` objects by start
   get_notes = function(self)
-    local entries = _entries(self)
     local length = self:get_length()
     local notes = llx.List{}
-    for _, pair in ipairs(_pair_notes(entries)) do
-      local on, off = pair.on, pair.off
-      local event = on.event
-      table.insert(notes, Note(
-        on.tick, (off and off.tick or length) - on.tick,
-        event.channel, pair.key % 128, event.velocity,
-        off and off.event.velocity or 0, off ~= nil, pair.port))
+    for _, pair in ipairs(_pair_notes(_entries(self))) do
+      table.insert(notes, _new_note(pair, length))
     end
     return notes
+  end,
+
+  --- Change the notes of the track and leave everything else as it is.
+  -- The function gets each note by start. It returns the note to put in its
+  -- place, which can be the same one after changing it, or nil to leave it
+  -- out. Notes are only written after the last call, so the function can
+  -- still change those it returned before, for example to make each one last
+  -- until the next.
+  --
+  -- What moves to another tick, channel or port goes after all else at its
+  -- tick if it is the start of a note, and before all else if it is the end.
+  -- Notes with `is_terminated` false have no note off if they last until the
+  -- end of the track, which gets longer if a note needs it. Note offs without
+  -- a note are left out where they would end one now. Where a note comes to
+  -- lie within another, see `Track.from_notes`. Key pressure events are not
+  -- changed with their note.
+  -- @function Track:map_notes
+  -- @param transform function Called with a `Note`; returns a `Note` or nil
+  -- @return Track A new track
+  -- @raise error if a start or duration is negative or not a whole number,
+  --   or a velocity is 0, which would make a note off
+  -- @usage
+  -- local staccato = track:map_notes(function(note)
+  --   note.duration = math.ceil(note.duration / 2)
+  --   return note
+  -- end)
+  map_notes = function(self, transform)
+    local entries = _record_routing(_entries(self))
+    local note_pairs, strays = _pair_notes(entries)
+    local length = self:get_length()
+    for _, pair in ipairs(note_pairs) do
+      local note = transform(_new_note(pair, length))
+      if note and not Note:__isinstance(note) then
+        error('Expected a Note or nil, got ' .. tostring(note), 2)
+      end
+      pair.note = note
+    end
+    for _, pair in ipairs(note_pairs) do
+      if pair.note then
+        _assert_note(pair.note)
+        length = math.max(length, pair.note.start + pair.note.duration)
+      end
+    end
+    return Track.from_absolute(_restore_routing(_without_strays_in_notes(
+      _replace_notes(entries, note_pairs, length), strays)))
   end,
 
   --- Merge tracks into one, keeping every event at its absolute tick.
