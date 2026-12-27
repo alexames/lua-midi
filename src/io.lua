@@ -88,8 +88,9 @@ function readBytes(file, n)
   -- A reader of a string can tell right away.
   local available = file.available and file:available()
   if available and n > available then
+    -- %d is limited to 31 bits in some versions of Lua.
     error(compat.format(
-      'Unexpected end of MIDI data (wanted %d bytes, got %d)', n, available),
+      'Unexpected end of MIDI data (wanted %.0f bytes, got %d)', n, available),
       2)
   end
   local parts = {}
