@@ -104,9 +104,7 @@ end
 --- Report something a lenient read had to repair.
 -- @local
 local function _warn(context, message, ...)
-  if context and context.warn then
-    context.warn(compat.format(message, ...))
-  end
+  if context.warn then context.warn(compat.format(message, ...)) end
 end
 
 --- Read a data byte of a channel or system message.
@@ -969,6 +967,7 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
   --- Read a meta event from file.
   -- @param file file Binary input file handle
   -- @param time_delta number Delta time already read
+  -- Events whose data is read into fields are read without data beyond that.
   -- @param context table Optional read context. If it is lenient, an event
   --   whose data is invalid is returned as an empty TextEvent, which keeps
   --   the time of those after it.
@@ -981,12 +980,7 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
     -- Later revisions of the format may add data to an event. What is not
     -- known about has to be ignored.
     local known_length = _meta_data_lengths[meta_command] or length
-    if length > known_length then
-      _warn(context, 'Meta event 0x%02X was read without its last %d bytes',
-        meta_command, length - known_length)
-      bytes = string.sub(bytes, 1, known_length)
-    end
-    local data = _copy_bytes(bytes)
+    local data = _copy_bytes(string.sub(bytes, 1, known_length))
 
     local meta_event = MetaEvent.types[meta_command]
     if not meta_event then
@@ -995,7 +989,13 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
       return meta_event(time_delta, data)
     end
     local ok, event = pcall(meta_event, time_delta, data)
-    if ok then return event end
+    if ok then
+      if length > known_length then
+        _warn(context, 'Meta event 0x%02X was read without its last %d bytes',
+          meta_command, length - known_length)
+      end
+      return event
+    end
     -- Without the place in the source that raised it
     local problem = string.gsub(tostring(event), '^.-:%d+: ', '')
     _warn(context, 'Meta event 0x%02X was read as empty text: %s',
@@ -1470,7 +1470,9 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
     self.MetaEvent.__init(self, time_delta, data)
     if #self.data == 4 then
       self.numerator = self.data[1]
-      self.denominator = lshift(1, self.data[2])
+      -- A power that is too large may not be possible to shift by.
+      local power = self.data[2]
+      self.denominator = power > 8 and 2 ^ power or lshift(1, power)
       self.clocks_per_metronome_click = self.data[3]
       self.thirty_seconds_per_quarter = self.data[4]
     elseif #self.data == 0 then

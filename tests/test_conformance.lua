@@ -283,14 +283,43 @@ describe('Meta events longer than they were defined', function()
   end)
 
   it('should be kept whole if their data is not read into fields', function()
-    for _, hex in ipairs{'00 FF 21 02 01 02', '00 FF 60 03 01 02 03'} do
+    for _, hex in ipairs{
+      '00 FF 00 03 01 02 03', '00 FF 20 02 01 02', '00 FF 21 02 01 02',
+      '00 FF 60 03 01 02 03',
+    } do
       local events = read_events(hex .. END_OF_TRACK)
       expect(written(events[1])).to.be_equal_to(hex)
     end
+    expect(read_events('00 FF 2F 01 02')[1] == event.EndOfTrackEvent(0, {2}))
+      .to.be_true()
   end)
 
   it('should still be rejected by constructors', function()
     expect(pcall(event.SetTempoEvent, 0, {1, 2, 3, 4})).to.be_false()
+  end)
+end)
+
+describe('Reading single events', function()
+  it('should not need to know what comes before', function()
+    local reader = midi_io.string_reader(bytes('51 04 07 A1 20 01 05 45 C8'))
+    expect(event.MetaEvent.read(reader, 9) == event.SetTempoEvent(9, 500000))
+      .to.be_true()
+    expect(event.SongSelectEvent.read(reader, 9)
+      == event.SongSelectEvent(9, 5)).to.be_true()
+    expect(event.MIDITimeCodeQuarterFrameEvent.read(reader, 9)
+      == event.MIDITimeCodeQuarterFrameEvent(9, 4, 5)).to.be_true()
+    local _, message = pcall(event.SongSelectEvent.read, reader, 9)
+    expect(message:find('Song number must be 0-127, got 200', 1, true) ~= nil)
+      .to.be_true()
+  end)
+
+  it('should tell what is wrong with a denominator', function()
+    for power, denominator in pairs{['09'] = '512', ['20'] = '4294967296'} do
+      local _, message = pcall(
+        read_events, '00 FF 58 04 04 ' .. power .. ' 18 08' .. END_OF_TRACK)
+      expect(message:find('Denominator must be 1-256, got ' .. denominator,
+        1, true) ~= nil).to.be_true()
+    end
   end)
 end)
 
