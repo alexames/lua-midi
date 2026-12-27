@@ -271,9 +271,20 @@ describe('SMPTERoundTripTests', function()
     original.ticks.frame_rate = 29.97
     original.ticks.ticks_per_frame = 80
     expect(original.ticks.encoded).to.be_equal_to(-29 * 256 + 80)
+    expect(pcall(function() original.ticks.encoded = 1 end)).to.be_false()
     expect(original:__tobytes():sub(13, 14)).to.be_equal_to('\227\80')
     expect(write_and_read_back(original) == original).to.be_true()
     expect(write_and_read_back(original:clone()) == original).to.be_true()
+  end)
+
+  it('should name an invalid frame rate', function()
+    for value, name in pairs{['25'] = '25', [30000 / 1001] = '29.97002997'} do
+      local ok, message = pcall(SmpteDivision, value, 40)
+      expect(ok).to.be_false()
+      expect(message:find('frame rate: ' .. name, 1, true) ~= nil).to.be_true()
+    end
+    expect(select(2, pcall(SmpteDivision)):find('frame rate: nil', 1, true)
+      ~= nil).to.be_true()
   end)
 
   it('should not write assigned fields that are invalid', function()
