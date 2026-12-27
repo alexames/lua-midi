@@ -233,6 +233,11 @@ describe('Chunks', function()
     local data = file_bytes(END_OF_TRACK)
     expect(pcall(MidiFile.from_bytes, data:sub(1, 14))).to.be_false()
     expect(pcall(MidiFile.from_bytes, data:sub(1, -2))).to.be_false()
+    -- The number needs more than 31 bits.
+    local _, message = pcall(
+      MidiFile.from_bytes, data:sub(1, 18) .. '\255\255\255\255' .. 'abc')
+    expect(message:find('wanted 4294967295 bytes, got 3', 1, true) ~= nil)
+      .to.be_true()
   end)
 
   it('should reject an event running past the end of its track', function()
@@ -256,6 +261,69 @@ describe('Chunks', function()
   end)
 end)
 
+describe('Meta events longer than they were defined', function()
+  it('should be read without what was added', function()
+    for hex, expected in pairs{
+      ['05 FF 51 04 07 A1 21 01'] = event.SetTempoEvent(5, 500001),
+      ['05 FF 54 07 61 02 03 04 05 06 07'] = event.SMPTEOffsetEvent(5, {
+        hours = 1, minutes = 2, seconds = 3, frames = 4,
+        fractional_frames = 5, frame_rate = 30}),
+      ['05 FF 58 05 06 03 24 08 00'] = event.TimeSignatureEvent(5, {
+        numerator = 6, denominator = 8, clocks_per_metronome_click = 36}),
+      ['05 FF 59 03 FE 01 00'] =
+        event.KeySignatureEvent(5, {sharps_flats = -2, is_minor = true}),
+    } do
+      local track = hex .. '07 90 3C 40' .. END_OF_TRACK
+      for _, options in ipairs{{}, {lenient = true}} do
+        local events = read_events(track, options)
+        expect(#events).to.be_equal_to(3)
+        expect(events[1] == expected).to.be_true()
+        expect(events[2] == event.NoteBeginEvent(7, 0, 60, 64)).to.be_true()
+      end
+    end
+  end)
+
+  it('should be kept whole if their data is not read into fields', function()
+    for _, hex in ipairs{
+      '00 FF 00 03 01 02 03', '00 FF 20 02 01 02', '00 FF 21 02 01 02',
+      '00 FF 60 03 01 02 03',
+    } do
+      local events = read_events(hex .. END_OF_TRACK)
+      expect(written(events[1])).to.be_equal_to(hex)
+    end
+    expect(read_events('00 FF 2F 01 02')[1] == event.EndOfTrackEvent(0, {2}))
+      .to.be_true()
+  end)
+
+  it('should still be rejected by constructors', function()
+    expect(pcall(event.SetTempoEvent, 0, {1, 2, 3, 4})).to.be_false()
+  end)
+end)
+
+describe('Reading single events', function()
+  it('should not need to know what comes before', function()
+    local reader = midi_io.string_reader(bytes('51 04 07 A1 20 01 05 45 C8'))
+    expect(event.MetaEvent.read(reader, 9) == event.SetTempoEvent(9, 500000))
+      .to.be_true()
+    expect(event.SongSelectEvent.read(reader, 9)
+      == event.SongSelectEvent(9, 5)).to.be_true()
+    expect(event.MIDITimeCodeQuarterFrameEvent.read(reader, 9)
+      == event.MIDITimeCodeQuarterFrameEvent(9, 4, 5)).to.be_true()
+    local _, message = pcall(event.SongSelectEvent.read, reader, 9)
+    expect(message:find('Song number must be 0-127, got 200', 1, true) ~= nil)
+      .to.be_true()
+  end)
+
+  it('should tell what is wrong with a denominator', function()
+    for power, denominator in pairs{['09'] = '512', ['20'] = '4294967296'} do
+      local _, message = pcall(
+        read_events, '00 FF 58 04 04 ' .. power .. ' 18 08' .. END_OF_TRACK)
+      expect(message:find('Denominator must be 1-256, got ' .. denominator,
+        1, true) ~= nil).to.be_true()
+    end
+  end)
+end)
+
 describe('Lenient reading', function()
   local lenient = {lenient = true}
 
@@ -264,6 +332,10 @@ describe('Lenient reading', function()
       ['00 B6 07 80'] = event.ControllerChangeEvent(0, 6, 7, 127),
       ['00 90 FF 40'] = event.NoteBeginEvent(0, 0, 127, 64),
       ['00 E0 FF 01'] = event.PitchWheelChangeEvent(0, 0, 255),
+      ['00 F1 B5'] = event.MIDITimeCodeQuarterFrameEvent(0, 7, 15),
+      ['00 F2 80 01'] = event.SongPositionPointerEvent(0, 255),
+      ['00 F2 01 80'] = event.SongPositionPointerEvent(0, 127 * 128 + 1),
+      ['00 F3 FF'] = event.SongSelectEvent(0, 127),
     } do
       expect(pcall(read_events, hex .. END_OF_TRACK)).to.be_false()
       local events = read_events(hex .. END_OF_TRACK, lenient)
@@ -272,14 +344,15 @@ describe('Lenient reading', function()
     end
   end)
 
-  it('should keep meta events with invalid data', function()
+  it('should replace meta events with invalid data', function()
     for _, hex in ipairs{
-      '00 FF 59 02 0A 00', '00 FF 51 04 01 02 03 04', '00 FF 58 01 04',
+      '05 FF 59 02 0A 00', '05 FF 51 03 00 00 00', '05 FF 58 01 04',
+      '05 FF 54 05 1F 00 00 00 00',
     } do
       expect(pcall(read_events, hex .. END_OF_TRACK)).to.be_false()
       local events = read_events(hex .. END_OF_TRACK, lenient)
       expect(#events).to.be_equal_to(2)
-      expect(written(events[1])).to.be_equal_to(hex)
+      expect(events[1] == event.TextEvent(5, '')).to.be_true()
     end
   end)
 
