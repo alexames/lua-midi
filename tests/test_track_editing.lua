@@ -316,4 +316,441 @@ describe('Joining files', function()
   end)
 end)
 
+describe('Shifting', function()
+  local program, name = event.ProgramChangeEvent, event.SequenceNameEvent
+
+  it('should keep what describes the track at the start', function()
+    local number = event.SetSequenceNumberEvent(0, 1)
+    local signature = event.TimeSignatureEvent(0)
+    local offset = event.SMPTEOffsetEvent(0)
+    local track = Track{
+      number, name(0, 'a'), port(0, 1), tempo(0, 1), event.SystemResetEvent(0),
+      offset, text(0, 'b'), program(0, 0, 5), port(0, 2), signature,
+      on(0, 0, 60, 1), tempo(5, 2), port(0, 3), off(5, 0, 60, 0), END(3),
+    }
+    local copy = track:clone()
+    expect_track(track:shift(100), Track{
+      number, name(0, 'a'), port(0, 1), tempo(0, 1), offset, text(0, 'b'),
+      signature, event.SystemResetEvent(100), program(0, 0, 5), port(0, 2),
+      on(0, 0, 60, 1), tempo(5, 2), port(0, 3), off(5, 0, 60, 0), END(3),
+    })
+    expect(track == copy).to.be_true()
+    expect(track:shift(0) == track).to.be_true()
+  end)
+
+  it('should tell what is sent from what describes the track', function()
+    local sysex = event.SystemExclusiveEvent(0, {1})
+    for _, sent in ipairs{
+      sysex, event.EscapeEvent(0, {1}), event.TimingClockEvent(0),
+      on(0, 0, 60, 1), program(0, 0, 5),
+    } do
+      -- The port only applies to what follows.
+      local moved = sent:clone()
+      moved.time_delta = 9
+      expect_track(Track{sent, port(0, 1), text(0, 'a')}:shift(9),
+        Track{text(0, 'a'), moved, port(0, 1), END(0)})
+    end
+    for _, described in ipairs{
+      event.KeySignatureEvent(0), event.CopyrightEvent(0, 'c'),
+      event.TrackInstrumentNameEvent(0, 'd'), event.ProgramNameEvent(0, 'e'),
+      event.DeviceNameEvent(0, 'f'), event.SequencerSpecificEvent(0, {1}),
+      event.MetaEvent(0, {1}, 0x60),
+    } do
+      sysex.time_delta = 9
+      expect_track(
+        Track{event.SystemExclusiveEvent(0, {1}), described}:shift(9),
+        Track{described, sysex, END(0)})
+    end
+  end)
+
+  it('should move what belongs to a place in the music', function()
+    for _, placed in ipairs{
+      event.MarkerEvent, event.LyricEvent, event.CueEvent} do
+      expect_track(Track{placed(0, 'a'), text(0, 'b'), text(1, 'c')}:shift(9),
+        Track{text(0, 'b'), placed(9, 'a'), text(1, 'c'), END(0)})
+    end
+  end)
+
+  it('should keep channel prefixes with their text', function()
+    expect_track(Track{
+      prefix(0, 3), name(0, 'Bass'), program(0, 3, 5), name(0, 'All'),
+      prefix(0, 4), text(0, 'a'), event.SequencerSpecificEvent(0, {1}),
+      on(1, 4, 60, 1), END(0),
+    }:shift(9), Track{
+      name(0, 'All'), prefix(9, 3), name(0, 'Bass'), program(0, 3, 5),
+      prefix(0, 4), text(0, 'a'), event.SequencerSpecificEvent(0, {1}),
+      on(1, 4, 60, 1), END(0),
+    })
+  end)
+
+  it('should make tracks longer', function()
+    expect_track(Track():shift(5), Track{END(5)})
+    expect_track(Track{tempo(0, 1)}:shift(5), Track{tempo(0, 1), END(5)})
+    expect_track(Track{tempo(0, 1), END(2)}:shift(5),
+      Track{tempo(0, 1), END(7)})
+  end)
+
+  it('should reject other than whole numbers from 0', function()
+    for _, ticks in ipairs{-1, 0.5, '1', math.huge, 0 / 0} do
+      expect(pcall(Track().shift, Track(), ticks)).to.be_false()
+    end
+    expect(pcall(Track().shift, Track())).to.be_false()
+  end)
+end)
+
+describe('Editing whole files', function()
+  local function song()
+    return MidiFile{ticks = 100, tracks = {
+      Track{tempo(0, 500000), tempo(100, 1000000), END(100)},
+      Track{on(0, 0, 60, 1), off(100, 0, 60, 0), END(0)},
+    }}
+  end
+
+  it('should shift all tracks', function()
+    local file = song()
+    local later = file:shift(200)
+    expect(file == song()).to.be_true()
+    expect(later == MidiFile{ticks = 100, tracks = {
+      Track{tempo(0, 500000), tempo(300, 1000000), END(100)},
+      Track{on(200, 0, 60, 1), off(100, 0, 60, 0), END(0)},
+    }}).to.be_true()
+    expect(later:get_duration()).to.be_equal_to(file:get_duration() + 1)
+    -- Every pattern of a format 2 file starts later.
+    file.format = 2
+    later.format = 2
+    expect(file:shift(200) == later).to.be_true()
+  end)
+
+  it('should scale the ticks of all tracks', function()
+    local file = song()
+    local faster = file:scale_ticks(0.5)
+    expect(file == song()).to.be_true()
+    expect(faster == MidiFile{ticks = 100, tracks = {
+      Track{tempo(0, 500000), tempo(50, 1000000), END(50)},
+      Track{on(0, 0, 60, 1), off(50, 0, 60, 0), END(0)},
+    }}).to.be_true()
+    file:set_smpte_timing(25, 4)
+    local slower = file:scale_ticks(2.5)
+    expect(slower == MidiFile{ticks = midi.SmpteDivision(25, 4), tracks = {
+      Track{tempo(0, 500000), tempo(250, 1000000), END(250)},
+      Track{on(0, 0, 60, 1), off(250, 0, 60, 0), END(0)},
+    }}).to.be_true()
+    expect(slower:get_duration()).to.be_equal_to(2.5 * file:get_duration())
+  end)
+end)
+
+describe('Playing files that reset devices together', function()
+  local sysex = midi.sysex
+  local gm, gs, xg = sysex.gm_reset, sysex.gs_reset, sysex.xg_reset
+  local name = event.SequenceNameEvent
+  local program, bend = event.ProgramChangeEvent, event.PitchWheelChangeEvent
+
+  local function file(ticks, ...)
+    return MidiFile{format = 1, ticks = ticks, tracks = {...}}
+  end
+
+  -- A track that ends with a note
+  local function track(...)
+    local result = Track{...}
+    for _, e in ipairs{on(3, 0, 60, 1), off(9, 0, 60, 0), END(0)} do
+      result.events:insert(e)
+    end
+    return result
+  end
+
+  local function song(...) return file(100, track(...)) end
+
+  local function expect_merged(files, ...)
+    local merged = MidiFile.merge(files)
+    expect(#merged.tracks).to.be_equal_to(select('#', ...))
+    for i, expected in ipairs{...} do
+      expect_track(merged.tracks[i], expected)
+    end
+  end
+
+  it('should do so once, before anything else is sent', function()
+    -- All resets before the first note, in their order
+    local late = file(100, Track{gs(4), on(5, 0, 60, 1), xg(0), END(0)},
+      Track{gm(2), on(1, 1, 60, 0), event.SystemResetEvent(0),
+        program(1, 1, 6), END(0)})
+    expect_merged({song(program(0, 0, 5)), late, song(xg(0))},
+      track(gm(0), on(0, 1, 60, 0), event.SystemResetEvent(0), gs(0),
+        program(0, 0, 5)),
+      Track{on(9, 0, 60, 1), END(0)}, Track{program(4, 1, 6), END(0)},
+      track())
+    expect_track(late.tracks[1], Track{gs(4), on(5, 0, 60, 1), xg(0), END(0)})
+    expect_merged({file(100), song(xg(0))}, track(xg(0)))
+    -- A file without notes sends all of its own before the first one.
+    expect_merged({
+      file(100, Track{name(0, 'a'), gm(5), xg(9), END(1)}), song(gs(0))},
+      Track{name(0, 'a'), gm(0), xg(0), END(15)}, track())
+    -- Events can still be added with the methods of a list.
+    local events = MidiFile.merge{file(100, Track{END(1)}), song(gs(0))}
+      .tracks[1].events
+    events:insert(program(0, 0, 5))
+    expect(#events).to.be_equal_to(3)
+  end)
+
+  it('should do so after what describes the first track', function()
+    local offset = event.SMPTEOffsetEvent(0)
+    local number = event.SetSequenceNumberEvent(0, 7)
+    expect_merged({
+      song(offset, number, name(0, 'a'), tempo(0, 1), program(0, 0, 5)),
+      song(gs(0))},
+      track(offset, number, name(0, 'a'), tempo(0, 1), gs(0),
+        program(0, 0, 5)), track())
+    for _, start in ipairs{
+      event.SetSequenceNumberEvent(1, 7), prefix(0, 3), port(0, 1),
+      sysex.master_volume(0, 5), END(0),
+    } do
+      expect_merged({file(100, Track{start, END(9)}), song(gs(0))},
+        Track{gs(0), start, END(9)}, track())
+    end
+  end)
+
+  it('should keep the resets of the first file', function()
+    expect_merged({song(program(0, 0, 4), gm(0), program(0, 0, 5)),
+      song(gs(0))}, track(program(0, 0, 4), gm(0), program(0, 0, 5)), track())
+    -- A late one would undo what the other files send before it.
+    expect_merged({
+      song(name(0, 'a'), tempo(0, 1), program(0, 0, 4), gm(1)),
+      song(gs(0), bend(0, 1, 5))},
+      Track{name(0, 'a'), tempo(0, 1), program(0, 0, 4), gm(0),
+        on(4, 0, 60, 1), off(9, 0, 60, 0), END(0)},
+      track(bend(0, 1, 5)))
+    -- Those after the first note stay.
+    expect_merged({
+      file(100, track(), track(gm(0), sysex.master_volume(0, 9), gs(1), xg(5))),
+      song(gm(0))},
+      track(gm(0), sysex.master_volume(0, 9), gs(0)), track(xg(6)), track())
+    expect_merged({
+      file(100, Track{on(0, 0, 60, 1), off(5, 0, 60, 0), gm(1), END(0)}),
+      song(gs(0))},
+      Track{gs(0), on(0, 0, 60, 1), off(5, 0, 60, 0), gm(1), END(0)}, track())
+  end)
+
+  it('should leave out what their own resets undo', function()
+    local volume, same = sysex.master_volume(0, 9), program(0, 0, 5)
+    local early = song(same, bend(0, 1, 6), volume, gm(1), same)
+    local left = track(program(1, 0, 5))
+    expect_merged({song(gs(0)), early}, track(gs(0)), left)
+    -- The one whose resets are used keeps it, but before them.
+    expect_merged({early, early},
+      track(same, bend(0, 1, 6), volume, gm(0), program(1, 0, 5)), left)
+    -- A note off is not a note.
+    expect_merged({song(gs(0)), song(off(0, 0, 60, 0), gm(5))},
+      track(gs(0)), Track{on(8, 0, 60, 1), off(9, 0, 60, 0), END(0)})
+  end)
+
+  it('should keep what is only reset on some devices', function()
+    local function reset(number)
+      local message = gs(0)
+      message.data[2] = number
+      return message
+    end
+    local volume = sysex.master_volume(0, 9)
+    for _, number in ipairs{0x10, 0x7F} do
+      local other = song(program(0, 0, 3), reset(0), program(0, 0, 4),
+        reset(number), program(0, 0, 5), volume, reset(0), program(0, 0, 6))
+      expect_merged({song(gm(0)), other}, track(gm(0)),
+        track(program(0, 0, 5), volume, program(0, 0, 6)))
+      expect_merged({song(), other},
+        track(program(0, 0, 3), reset(0), program(0, 0, 4), reset(number),
+          program(0, 0, 5), volume, reset(0)), track(program(0, 0, 6)))
+    end
+    expect_merged(
+      {song(gm(0)), song(program(0, 0, 4), event.SystemResetEvent(0))},
+      track(gm(0)), track())
+    -- The first file still decides.
+    expect_merged({song(reset(0)), song(gs(0))}, track(reset(0)), track())
+  end)
+
+  it('should keep settings that are meant for other files', function()
+    local volume = sysex.master_volume(0, 9)
+    -- A reset only undoes what comes at the same tick.
+    local settings = file(100, Track{
+      volume, program(0, 0, 3), gm(0), program(0, 0, 4), gm(9), gs(0),
+      program(0, 0, 5), END(0)})
+    expect_merged({settings, song()}, settings.tracks[1], track())
+    expect_merged({song(), settings},
+      track(volume, program(0, 0, 3), gm(0)),
+      Track{program(0, 0, 4), program(9, 0, 5), END(0)})
+    -- They can come after several resets with pauses.
+    local paused = file(100, Track{
+      gm(0), xg(9), volume, gs(0), program(5, 0, 4), gm(0), END(0)})
+    expect_merged({paused, song(bend(0, 1, 6))},
+      Track{gm(0), xg(0), volume, gs(0), program(14, 0, 4), gm(0), END(0)},
+      track(bend(0, 1, 6)))
+    expect_merged({song(gs(0)), paused}, track(gs(0)),
+      Track{program(14, 0, 4), END(0)})
+    -- They can end with a reset, or be played twice.
+    for _, setting in ipairs{volume, program(0, 0, 4)} do
+      local ended = file(100, Track{setting, gm(9), END(0)})
+      expect_merged({ended, song()}, ended.tracks[1], track())
+      expect_merged({song(), ended}, track(), Track{setting, END(9)})
+    end
+    local twice = file(100, Track{gs(0), volume, END(50)}):loop(2)
+    expect_merged({twice, song()}, twice.tracks[1], track())
+    expect_merged({song(gs(0)), twice}, track(gs(0)),
+      Track{volume, sysex.master_volume(50, 9), END(50)})
+    -- Notes on another port do not matter.
+    expect_merged({song(), file(100,
+        Track{port(0, 1), volume, gm(9), port(0, 0), on(0, 0, 60, 1), END(0)})},
+      track(), Track{port(0, 1), volume, port(9, 0), on(0, 0, 60, 1), END(0)})
+  end)
+
+  it('should do so for every port', function()
+    expect_merged({song(port(0, 1), gm(0)),
+        song(gs(0), port(0, 1), xg(0), port(0, 2), gm(0)),
+        song(port(0, {200}), xg(0), port(0, 2), gs(0))},
+      track(gs(0), port(0, 2), gm(0), port(0, {200}), xg(0), port(0, 0),
+        port(0, 1), gm(0)),
+      track(port(0, 1), port(0, 2)), track(port(0, {200}), port(0, 2)))
+    -- The notes of one port are not on the others.
+    expect_merged({song(), file(100,
+        Track{gs(0), on(0, 0, 60, 1), END(0)},
+        Track{port(0, 1), program(0, 0, 4), xg(0), on(0, 0, 60, 1), END(0)})},
+      track(gs(0), port(0, 1), program(0, 0, 4), xg(0), port(0, 0)),
+      Track{on(0, 0, 60, 1), END(0)},
+      Track{port(0, 1), on(0, 0, 60, 1), END(0)})
+    -- Neither are their settings.
+    expect_merged({song(), file(100,
+        Track{program(0, 0, 4), port(0, 1), program(0, 0, 5), xg(0),
+          on(0, 0, 60, 1), END(0)})},
+      track(port(0, 1), program(0, 0, 5), xg(0), port(0, 0)),
+      Track{program(0, 0, 4), port(0, 1), on(0, 0, 60, 1), END(0)})
+  end)
+
+  it('should tell their order before ticks are rounded', function()
+    expect_merged({file(24, track()), file(480,
+        Track{gs(5), on(5, 0, 60, 1), off(470, 0, 60, 0), END(0)},
+        Track{gm(1), program(6, 0, 5), END(0)})},
+      track(gm(0), gs(0)),
+      Track{on(1, 0, 60, 1), off(23, 0, 60, 0), END(0)},
+      Track{program(0, 0, 5), END(0)})
+  end)
+end)
+
+describe('Playing files together', function()
+  local name = event.SequenceNameEvent
+
+  local function file(format, ticks, ...)
+    return MidiFile{format = format, ticks = ticks, tracks = {...}}
+  end
+
+  it('should follow the timing of the first file', function()
+    local first = file(0, 100, Track{
+      event.SetSequenceNumberEvent(0, 1), tempo(0, 1), on(0, 0, 60, 1),
+      tempo(50, 2), off(50, 0, 60, 0), END(0)})
+    local second = file(1, 50, Track{
+      event.SetSequenceNumberEvent(0, 2), event.SMPTEOffsetEvent(0),
+      name(0, 'b'), tempo(0, 3), event.TimeSignatureEvent(0),
+      event.KeySignatureEvent(0), END(9),
+    }, Track{
+      on(0, 1, 62, 1), tempo(10, 4), off(20, 1, 62, 0), END(5),
+    })
+    local copies = {first:clone(), second:clone()}
+    local merged = MidiFile.merge{first, second}
+    expect(merged == file(1, 100, first.tracks[1],
+      Track{name(0, 'b'), END(18)},
+      Track{on(0, 1, 62, 1), off(60, 1, 62, 0), END(10)})).to.be_true()
+    expect(first == copies[1] and second == copies[2]).to.be_true()
+    merged.tracks[1].events[2].tempo = 9
+    expect(first == copies[1]).to.be_true()
+  end)
+
+  it('should keep the other events of the later files', function()
+    local sysex = midi.sysex
+    local first = file(0, 100, Track{
+      sysex.gm_reset(), tempo(0, 1), on(0, 0, 60, 1), off(9, 0, 60, 0), END(0)})
+    local meta = event.MetaEvent
+    local second = file(0, 100, Track{
+      event.SetSequenceNumberEvent(0, 2), sysex.gm_reset(), port(0, 1),
+      -- Plain meta events of these types are settings of the file too.
+      meta(0, {1, 2, 3}, 0x51), meta(0, {4, 2, 24, 8}, 0x58),
+      meta(0, {0, 0}, 0x59), meta(0, {0, 1}, 0x00),
+      meta(0, {0, 0, 0, 0, 0}, 0x54), meta(0, {1}, 0x60),
+      prefix(0, 3), name(0, 'Bass'), sysex.master_volume(0, 5),
+      event.MarkerEvent(0, 'A'), event.ProgramChangeEvent(0, 3, 32),
+      tempo(5, 4), sysex.master_volume(1, 6), on(1, 3, 40, 1),
+      sysex.gs_reset(0), off(5, 3, 40, 0), END(2)})
+    local expected = {first.tracks[1], Track{
+      port(0, 1), meta(0, {1}, 0x60), prefix(0, 3), name(0, 'Bass'),
+      sysex.master_volume(0, 5), event.MarkerEvent(0, 'A'),
+      event.ProgramChangeEvent(0, 3, 32), sysex.master_volume(6, 6),
+      on(1, 3, 40, 1), off(5, 3, 40, 0), END(2)}}
+    local merged = MidiFile.merge{first, second}
+    expect(#merged.tracks).to.be_equal_to(2)
+    expect_track(merged.tracks[1], expected[1])
+    expect_track(merged.tracks[2], expected[2])
+  end)
+
+  it('should accept a division of 0', function()
+    local a = file(1, 100, Track{END(1)})
+    a.ticks = 0
+    expect(#MidiFile.merge{a, a}.tracks).to.be_equal_to(2)
+  end)
+
+  it('should have format 1 for any number of files', function()
+    local one = file(0, 100, Track{END(5)})
+    expect(MidiFile.merge{one} == file(1, 100, Track{END(5)})).to.be_true()
+    local names = {}
+    for _, track in ipairs(MidiFile.merge{
+      file(1, 100, Track{name(0, 'a')}, Track{name(0, 'b')}),
+      file(0, 100, Track{name(0, 'c')}),
+      file(1, 100, Track{name(0, 'd')}, Track{name(0, 'e')}),
+    }.tracks) do
+      table.insert(names, track.events[1]:get_text())
+    end
+    expect(table.concat(names)).to.be_equal_to('abcde')
+    expect(#MidiFile.merge{MidiFile(), one}.tracks).to.be_equal_to(1)
+    expect(pcall(MidiFile.merge, {})).to.be_false()
+  end)
+
+  it('should reject files that cannot be combined', function()
+    local one = file(1, 100, Track{END(5)})
+    local division = midi.SmpteDivision
+    for _, other in ipairs{
+      file(2, 100, Track{END(5)}), file(1, division(25, 4), Track{END(5)}),
+    } do
+      expect(pcall(MidiFile.merge, {one, other})).to.be_false()
+      expect(pcall(MidiFile.merge, {other, one})).to.be_false()
+    end
+    local film = file(1, division(25, 4), Track{END(5)})
+    local merged = MidiFile.merge{
+      film, file(1, division(25, 4), Track{END(6)})}
+    expect(merged.ticks == division(25, 4)).to.be_true()
+    merged.ticks.ticks_per_frame = 5
+    expect(film.ticks == division(25, 4)).to.be_true()
+    merged.ticks.ticks_per_frame = 4
+    expect(pcall(MidiFile.merge, {
+      merged, file(1, division(25, 8), Track{END(5)})})).to.be_false()
+  end)
+
+  it('should be told where files were combined that do not fit', function()
+    local one = file(1, 100, Track{END(5)})
+    for _, files in ipairs{
+      {}, {one, file(2, 100, Track{END(5)})},
+      {one, file(1, midi.SmpteDivision(25, 4), Track{END(5)})},
+    } do
+      for _, combine in ipairs{MidiFile.merge, MidiFile.concatenate} do
+        local _, message = pcall(function() combine(files); return true end)
+        expect(message:match('^[^:]*:?[^:]*test_track_editing%.lua:%d+: '))
+          .to.be_truthy()
+      end
+    end
+  end)
+
+  it('should leave the array of files alone', function()
+    local one, two = file(1, 100, Track{END(5)}), file(0, 50, Track{END(5)})
+    for _, combine in ipairs{MidiFile.merge, MidiFile.concatenate} do
+      local files = {one, two}
+      combine(files)
+      expect(#files).to.be_equal_to(2)
+      expect(rawequal(files[1], one) and rawequal(files[2], two)).to.be_true()
+      expect(two == file(0, 50, Track{END(5)})).to.be_true()
+    end
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)

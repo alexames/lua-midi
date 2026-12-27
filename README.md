@@ -88,6 +88,12 @@ local converted = song:to_ticks_per_quarter()  -- from SMPTE time division
 local lower = song:transpose(-30,
   {out_of_range = 'octave', key_signatures = true})
 
+-- Stretch a file to twice its length, leave four beats empty at its start
+-- (at 480 ticks per quarter note), and play two files together
+local slower = song:scale_ticks(2)
+local later = song:shift(4 * 480)
+local together = midi.MidiFile.merge{slower, later}
+
 -- Change notes without touching anything else, or leave some out with nil
 local staccato = song:map_notes(function(note)
   note.duration = math.ceil(note.duration / 2)

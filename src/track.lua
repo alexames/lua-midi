@@ -212,6 +212,13 @@ local IS_SHARED_SETTING = {
   [midi_event.KeySignatureEvent] = true,
 }
 
+-- Meta events that belong to a place in the music, also at the start
+local IS_PLACED = {
+  [midi_event.LyricEvent] = true,
+  [midi_event.MarkerEvent] = true,
+  [midi_event.CueEvent] = true,
+}
+
 -- Controllers that hold the notes sounding when they are pressed
 local IS_PEDAL = {[64] = true, [66] = true, [69] = true}
 
@@ -1514,6 +1521,35 @@ Track = class 'Track' {
       entry.tick = math.floor(entry.tick * factor + 0.5)
     end
     return Track.from_absolute(_ends_first(entries, note_pairs))
+  end,
+
+  --- Move the events to later ticks, leaving the start of the track empty.
+  -- What describes the track at tick 0 stays there, such as its name, tempo
+  -- and signatures. These are all meta events except lyrics, markers and cue
+  -- points, MIDI Channel Prefix events with the events they apply to, and
+  -- MIDI Port events that come after something that is sent. To move events
+  -- to earlier ticks, cut off the start with `slice`.
+  -- @function Track:shift
+  -- @param ticks number Number of ticks to add, a whole number from 0
+  -- @return Track A new track
+  shift = function(self, ticks)
+    _assert_ticks(ticks, 'Ticks')
+    local entries = _record_routing(_entries(self))
+    local is_any_sent = false
+    for _, entry in ipairs(entries) do
+      local class = entry.event.class
+      local is_sent = not midi_event.MetaEvent:__isinstance(entry.event)
+      is_any_sent = is_any_sent or is_sent
+      if entry.tick > 0 or is_sent or IS_PLACED[class] or entry.prefix
+          or class == midi_event.PrefixAssignmentEvent
+          -- A port does not apply to what comes before it.
+          or class == midi_event.PortChannelPrefixEvent and is_any_sent then
+        entry.tick = entry.tick + ticks
+      end
+    end
+    table.insert(entries,
+      {tick = self:get_length() + ticks, event = EndOfTrackEvent(0)})
+    return Track.from_absolute(entries)
   end,
 
   --- Cut out the part of a track between two ticks.

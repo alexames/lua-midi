@@ -32,6 +32,7 @@ local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
 local measure_map = require 'lua-midi.measure_map'
+local sysex = require 'lua-midi.sysex'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
 local validation = require 'lua-midi.validation'
@@ -527,6 +528,168 @@ local function _count_tracks(data, position)
   return count
 end
 
+-- Get the class of an event. That of a plain meta event is the class for its
+-- type, if there is one.
+local function _class_of(event)
+  return event.class == midi_event.MetaEvent
+    and midi_event.MetaEvent.types[event.meta_command] or event.class
+end
+
+-- Events that apply to a whole file, whatever track they are in
+local IS_FILE_SETTING = {
+  [midi_event.SetTempoEvent] = true,
+  [midi_event.TimeSignatureEvent] = true,
+  [midi_event.KeySignatureEvent] = true,
+  [midi_event.SetSequenceNumberEvent] = true,
+  [midi_event.SMPTEOffsetEvent] = true,
+}
+
+--- Give files that are to be combined the time division of the first one.
+-- @param files table Array of MIDI files
+-- @return table A new array; files that do not change are not copied
+-- @raise error if there are no files, if a file has format 2, or if files
+--   with SMPTE time division are among files with another time division
+-- @local
+local function _with_same_division(files)
+  if #files == 0 then error('At least one file is needed', 3) end
+  local first = files[1]
+  local converted = {}
+  for i, file in ipairs(files) do
+    if file:is_format_2() then
+      error('Format 2 files cannot be joined', 3)
+    end
+    if file.ticks ~= first.ticks then
+      if first:is_smpte() or file:is_smpte() then
+        error('Files with different SMPTE time division cannot be joined', 3)
+      end
+      file = file:change_resolution(first.ticks)
+    end
+    converted[i] = file
+  end
+  return converted
+end
+
+--- List the events of tracks that play together in the order they are played.
+-- Simultaneous events come in the order of the tracks.
+-- @param tracks table Array of tracks
+-- @return table Array of tables with an `event`, its absolute `tick`, the
+--   index of its `track` and the `port` it is sent to
+-- @local
+local function _in_playing_order(tracks)
+  local entries = {}
+  for i, track in ipairs(tracks) do
+    local port = 0
+    for tick, event in track:absolute_events() do
+      if event.class == midi_event.PortChannelPrefixEvent then
+        port = event:get_port() or port
+      end
+      table.insert(entries, {
+        tick = tick, order = #entries, event = event, track = i, port = port})
+    end
+  end
+  table.sort(entries, function(a, b)
+    if a.tick ~= b.tick then return a.tick < b.tick end
+    return a.order < b.order
+  end)
+  return entries
+end
+
+-- Device numbers that most devices respond to: all, and the default one
+local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
+
+--- Find the messages with which a file resets devices before it plays, and
+-- what it sends before them.
+-- These resets come before the first note on their MIDI port. If there is no
+-- note, they come up to the tick of the first other message to the port, as
+-- what is sent before a later one can be for the notes of other files.
+-- @param file MidiFile The file
+-- @return table Array of entries in the order they are played, each with a
+--   message or channel event as `event`, its `tick`, its `port` and whether it
+--   `is_undone` by a reset that most devices respond to
+-- @local
+local function _find_opening(file)
+  local entries = _in_playing_order(file.tracks)
+  -- By port, what comes before the first note, and the tick of the first
+  -- message that is not a reset
+  local sent = {}
+  for _, entry in ipairs(entries) do
+    local event = entry.event
+    local list = sent[entry.port] or {tick = math.huge}
+    sent[entry.port] = list
+    if not list.has_note and not midi_event.MetaEvent:__isinstance(event) then
+      table.insert(list, entry)
+      if not sysex.is_reset(event) then
+        list.tick = math.min(list.tick, entry.tick)
+      end
+      list.has_note =
+        event.class == midi_event.NoteBeginEvent and event.velocity > 0
+    end
+  end
+
+  for _, list in pairs(sent) do
+    local is_opening, is_undone = false, false
+    for i = #list, 1, -1 do
+      local entry = list[i]
+      local event = entry.event
+      if (list.has_note or entry.tick <= list.tick)
+          and sysex.is_reset(event) then
+        is_opening = true
+        is_undone = is_undone or not event.data
+          or IS_COMMON_NUMBER[event.data[2]] ~= nil
+      end
+      entry.is_opening, entry.is_undone = is_opening, is_undone
+    end
+  end
+
+  local opening = {}
+  for _, entry in ipairs(entries) do
+    if entry.is_opening then table.insert(opening, entry) end
+  end
+  return opening
+end
+
+-- Meta events that apply to what follows them
+local IS_ROUTING = {
+  [midi_event.PortChannelPrefixEvent] = true,
+  [midi_event.PrefixAssignmentEvent] = true,
+}
+
+--- Put messages at the start of a track, before everything that is sent.
+-- They come after the meta events that describe the track. The track and the
+-- messages are changed.
+-- @param track Track The track
+-- @param messages table Array of tables with an `event` and the `port` to
+--   send it to
+-- @local
+local function _send_first(track, messages)
+  local events = track.events
+  local ordered = llx.List{}
+  local position = 1
+  while events[position] and events[position].time_delta == 0
+      and midi_event.MetaEvent:__isinstance(events[position])
+      and events[position].class ~= midi_event.EndOfTrackEvent
+      and not IS_ROUTING[events[position].class] do
+    table.insert(ordered, events[position])
+    position = position + 1
+  end
+
+  local port = 0
+  local function change_port(new_port)
+    if new_port == port then return end
+    port = new_port
+    table.insert(ordered, midi_event.PortChannelPrefixEvent(0, {port}))
+  end
+  for _, message in ipairs(messages) do
+    change_port(message.port)
+    message.event.time_delta = 0
+    table.insert(ordered, message.event)
+  end
+  change_port(0)
+
+  for i = position, #events do table.insert(ordered, events[i]) end
+  track.events = ordered
+end
+
 --- List the events a file needs at its start when it follows another.
 -- @param file MidiFile The file
 -- @param previous MidiFile The file before it
@@ -831,36 +994,20 @@ MidiFile = class 'MidiFile' {
   --   end
   -- end
   playback_events = function(self, pattern)
-    local entries = {}
-    for i, track in ipairs(self:_simultaneous_tracks(pattern)) do
-      local index = i
-      if self:is_format_2() then
-        -- Lists count negative indexes from their end.
-        index = pattern < 0 and #self.tracks + 1 + pattern or pattern
-      end
-      local port = 0
-      for tick, event in track:absolute_events() do
-        if event.class == midi_event.PortChannelPrefixEvent then
-          port = event:get_port() or port
-        end
-        table.insert(entries, {
-          tick = tick, order = #entries, event = event, track = index,
-          port = port})
-      end
-    end
-    table.sort(entries, function(a, b)
-      if a.tick ~= b.tick then return a.tick < b.tick end
-      return a.order < b.order
-    end)
-
+    local entries = _in_playing_order(self:_simultaneous_tracks(pattern))
     local tempos = self:get_tempo_map(pattern)
+    local index
+    if self:is_format_2() then
+      -- Lists count negative indexes from their end.
+      index = pattern < 0 and #self.tracks + 1 + pattern or pattern
+    end
     local i = 0
     return function()
       i = i + 1
       local entry = entries[i]
       if not entry then return nil end
       return tempos:tick_to_seconds(entry.tick), entry.event, entry.tick,
-        entry.track, entry.port
+        index or entry.track, entry.port
     end
   end,
 
@@ -973,11 +1120,7 @@ MidiFile = class 'MidiFile' {
         has_tempo = not self:is_format_2()
       end
       for tick, event in track:absolute_events() do
-        -- A plain meta event of that type would become one when written.
-        local is_tempo = event.class == midi_event.SetTempoEvent
-          or event.class == midi_event.MetaEvent
-            and event.meta_command == midi_event.SetTempoEvent.meta_command
-        if not is_tempo then
+        if _class_of(event) ~= midi_event.SetTempoEvent then
           table.insert(entries, {tick = tick, event = event})
         end
       end
@@ -1049,6 +1192,28 @@ MidiFile = class 'MidiFile' {
     return copy
   end,
 
+  --- Multiply the ticks of every event by a factor; see
+  -- `Track:scale_ticks`. The tempo stays the same, so a factor of 2 makes the
+  -- file last twice as long.
+  -- @function MidiFile:scale_ticks
+  -- @param factor number Positive factor
+  -- @return MidiFile A new MIDI file
+  scale_ticks = function(self, factor)
+    return self:_map_tracks(function(track)
+      return track:scale_ticks(factor)
+    end)
+  end,
+
+  --- Move the events of every track to later ticks; see `Track:shift`.
+  -- @function MidiFile:shift
+  -- @param ticks number Number of ticks to add, a whole number from 0
+  -- @return MidiFile A new MIDI file
+  -- @usage
+  -- local later = song:shift(4 * 480)  -- by 4 quarter notes of 480 ticks
+  shift = function(self, ticks)
+    return self:_map_tracks(function(track) return track:shift(ticks) end)
+  end,
+
   --- Cut out the part of the file between two ticks.
   -- See `Track:slice` for the options. Settings in effect at the start are
   -- those of all tracks together, except in a format 2 file, whose patterns
@@ -1097,33 +1262,23 @@ MidiFile = class 'MidiFile' {
   -- tracks are moved down, which can add a track for each file. Tempo and
   -- signatures at the end of a file go to the first track.
   --
-  -- The result has the time division of the first file, and format 0 if all
-  -- of the files do, otherwise format 1.
+  -- The result has the time division of the first file, to which the ticks of
+  -- the others are rounded, and format 0 if all of the files do, otherwise
+  -- format 1.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
   --   division are joined with files with another time division
   concatenate = function(files)
-    assert(#files > 0, 'At least one file is needed')
+    local converted = _with_same_division(files)
     local format = 0
-    for _, file in ipairs(files) do
-      if file:is_format_2() then
-        error('Format 2 files cannot be joined', 2)
-      end
+    for _, file in ipairs(converted) do
       if not file:is_format_0() then format = 1 end
     end
-
-    local first = files[1]
-    local converted = {}
-    for i, file in ipairs(files) do
-      if file.ticks ~= first.ticks then
-        if first:is_smpte() or file:is_smpte() then
-          error('Files with different SMPTE time division cannot be joined', 2)
-        end
-        file = file:change_resolution(first.ticks)
+    for i, file in ipairs(converted) do
+      if format == 1 and file:is_format_0() then
+        converted[i] = file:to_format_1()
       end
-      if format == 1 and file:is_format_0() then file = file:to_format_1() end
-      converted[i] = file
     end
 
     local parts = {}
@@ -1135,7 +1290,75 @@ MidiFile = class 'MidiFile' {
       }
     end
     local tracks = midi_track.Track._join(parts)
-    return first:_with_tracks(format, tracks)
+    return files[1]:_with_tracks(format, tracks)
+  end,
+
+  --- Combine files so that they are played together.
+  -- The result has the tracks of all files, in format 1. All files start at
+  -- the same time and are aligned by their quarter notes: the time division,
+  -- tempo, time and key signatures of the first file apply to all of them.
+  -- Those of the others are left out, as are their sequence number and SMPTE
+  -- offset. The ticks of the others are rounded to the first time division.
+  -- If one of them has a finer one, give it to the first file with
+  -- `change_resolution` before merging them.
+  --
+  -- Files that use the same channels of a MIDI port share the programs,
+  -- controllers and notes of these channels.
+  --
+  -- Messages that reset a device (see `sysex.is_reset`) would undo the
+  -- settings of the other files. So a port only gets the resets that one file
+  -- starts with, the first file that has any. They are sent at the start,
+  -- after all that this file sends to the port before them, and a GS or XG
+  -- mode that they turn on applies to all files. To give a device time to
+  -- reset, `shift` all files before merging them.
+  --
+  -- A file starts with the resets before its first note on the port. If it
+  -- has no note there, its settings may be for other files, so only the
+  -- resets up to the tick of its first other message there count. The other
+  -- files lose the resets they start with, and what they send to the port
+  -- before them, as a reset undoes it; a reset with a device number other
+  -- than 7Fh (all) and 10h (the default) does not count for that. Later
+  -- resets, such as those in the repetitions of a looped file, are only kept
+  -- in the first file and undo the settings of all files, so such a file is
+  -- better not the first one.
+  -- @param files table Array of MIDI files, at least one
+  -- @return MidiFile A new MIDI file
+  -- @raise error if a file has format 2, or if files with SMPTE time
+  --   division are combined with files with another time division
+  -- @usage
+  -- local song = MidiFile.merge{melody, accompaniment}
+  merge = function(files)
+    local parts = {}
+    local moved = {}  -- what to send first
+    local reset_by = {}  -- by port, the index of the file whose resets it gets
+    for i, file in ipairs(files) do
+      -- In a copy, every event is an object of its own.
+      local part = file:clone()
+      local opening = _find_opening(part)
+      -- That of the first file can stay if it is at tick 0, as what the other
+      -- files send there follows.
+      local last = opening[#opening]
+      local is_changed = i > 1 or last and last.tick > 0
+      local is_left_out = {}
+      for _, entry in ipairs(opening) do
+        reset_by[entry.port] = reset_by[entry.port] or i
+        local is_moved = is_changed and reset_by[entry.port] == i
+        if is_moved then table.insert(moved, entry) end
+        is_left_out[entry.event] = is_moved or entry.is_undone
+      end
+      parts[i] = not is_changed and part or part:filter(function(event)
+        return not is_left_out[event] and (i == 1
+          or not IS_FILE_SETTING[_class_of(event)]
+            and not sysex.is_reset(event))
+      end)
+    end
+
+    local tracks = llx.List{}
+    for _, part in ipairs(_with_same_division(parts)) do
+      tracks:extend(part.tracks)
+    end
+    if #moved > 0 then _send_first(tracks[1], moved) end
+    return files[1]:_with_tracks(1, tracks)
   end,
 
   --- Repeat the file; see `MidiFile.concatenate`.
