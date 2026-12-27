@@ -336,7 +336,8 @@ describe('Joining files', function()
   it('should repeat the first of several names at a tick', function()
     local notes = Track{on(0, 0, 60, 1), off(100, 0, 60, 0)}
     local song = file(1, 100, Track{name(0, 'Song'), name(0, 'Mix'),
-      on(0, 0, 60, 1), name(20, 'A'), name(0, 'B'), off(80, 0, 60, 0)})
+      on(0, 0, 60, 1), name(10, 'Part'), name(10, 'A'), name(0, 'B'),
+      off(80, 0, 60, 0)})
     local tracks =
       MidiFile.concatenate{file(1, 100, Track{END(100)}, notes), song}.tracks
     expect_track(tracks[2], Track{on(0, 0, 60, 1), off(100, 0, 60, 0),

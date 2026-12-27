@@ -1282,14 +1282,14 @@ MidiFile = class 'MidiFile' {
   -- The first tracks of all files make up the first track of the result, and
   -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
   -- signature, and its title, which is the name of its first track. A file
-  -- with no title at its start is given an empty one if the file before it
-  -- has a title.
+  -- with no title at its start is given an empty one, unless its length is 0,
+  -- if that of a file before would still apply.
   --
   -- A file has to be finished before the next one starts, and simultaneous
   -- events are played in the order of the tracks. So if, for example, a file
   -- starts with a note that just ended in a later track, the track of that
   -- note is moved down with all that follow, which can add a track for each
-  -- file. If this is the first track of the file, what describes the file
+  -- file. If the first track of a file is moved, what describes the file
   -- stays in the first track of the result: its tempo and signatures, its
   -- names, which are repeated for its notes, and if it has no channel events,
   -- all other meta events without a MIDI Channel Prefix. Tempo and signatures
