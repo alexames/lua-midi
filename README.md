@@ -44,6 +44,10 @@ for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
 end
 
+-- Read and change track names
+for _, named in ipairs(song.tracks) do print(named:get_name()) end
+song.tracks[1]:set_name('My Song')
+
 -- Go through the events of all tracks in the order they are played
 for seconds, event, tick, track, port in song:playback_events() do
   if event.class == midi.event.ProgramChangeEvent then

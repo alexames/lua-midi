@@ -229,16 +229,24 @@ function events_in_effect(entries, start)
       channel_tracks[address] =
         math.min(channel_tracks[address] or entry.track, entry.track)
     end
-    if entry.tick == start then
-      -- Replaced right away
-      if SHARED[class] then settings[SHARED[class]] = nil end
-    elseif SHARED[class] then
-      set(SHARED[class], entry, order, {entry.event})
-    elseif NAMES[class] then
+    local key = SHARED[class]
+    if NAMES[class] then
       -- With a channel prefix it names the instrument of that channel only.
-      -- Names go first, so that the settings of channels end the prefix.
-      set(NAMES[class] .. '/' .. entry.track .. '/' .. (entry.prefix or ''),
-        entry, order - #entries, {entry.event})
+      key = NAMES[class] .. '/' .. entry.track .. '/' .. (entry.prefix or '')
+    end
+    if entry.tick == start then
+      if key then settings[key] = nil end  -- replaced right away
+    elseif SHARED[class] then
+      set(key, entry, order, {entry.event})
+    elseif NAMES[class] then
+      -- A track is called by the first of its names at a tick, which others
+      -- only add to. A later one is that of the next song in a joined file.
+      local before = settings[key]
+      if class ~= midi_event.SequenceNameEvent
+          or not before or before.entry.tick < entry.tick then
+        -- Names go first, so that the settings of channels end the prefix.
+        set(key, entry, order - #entries, {entry.event})
+      end
     elseif entry.event.channel then
       follow_channel_event(entry, order)
     end
