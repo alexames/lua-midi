@@ -827,6 +827,8 @@ MidiFile = class 'MidiFile' {
   -- @param pattern number Pattern index (1-based), for format 2 only
   -- @return number Duration in seconds
   get_duration = function(self, pattern)
+    -- Raises an error for a missing pattern at the caller
+    self:_simultaneous_tracks(pattern)
     return self:get_tempo_map(pattern)
       :tick_to_seconds(self:get_length(pattern))
   end,
@@ -887,6 +889,41 @@ MidiFile = class 'MidiFile' {
       states:advance(entry.event, entry.port)
     end
     return states
+  end,
+
+  --- List the text events of the file with their times.
+  -- They are in the order they are played. All kinds of text are listed,
+  -- names, lyrics, markers and so on, unless a class is given.
+  -- @function MidiFile:get_texts
+  -- @param class table|nil Class of the events to list, `TextMetaEvent`
+  --   (default) or one derived from it, such as `LyricEvent`
+  -- @param pattern number Pattern index (1-based), for format 2 only
+  -- @return List A table for each event with its `text`, its time in
+  --   `seconds`, its absolute `tick`, the index of its `track`, and the
+  --   `event` itself
+  -- @usage
+  -- for _, lyric in ipairs(song:get_texts(midi.event.LyricEvent)) do
+  --   print(lyric.seconds, lyric.text)
+  -- end
+  get_texts = function(self, class, pattern)
+    class = class or midi_event.TextMetaEvent
+    if type(class) ~= 'table' or not class.get_text then
+      error('Class must be one of text events', 2)
+    end
+    -- Raises an error for a missing pattern at the caller
+    self:_simultaneous_tracks(pattern)
+    local texts, is_listed = llx.List{}, {}
+    for seconds, event, tick, track in self:playback_events(pattern) do
+      if is_listed[event.class] == nil then
+        is_listed[event.class] = class:__isinstance(event)
+      end
+      if is_listed[event.class] then
+        texts:insert{
+          text = event:get_text(), seconds = seconds, tick = tick,
+          track = track, event = event}
+      end
+    end
+    return texts
   end,
 
   --- Create a copy of the file with other tracks.
