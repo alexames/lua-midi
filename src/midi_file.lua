@@ -1143,6 +1143,23 @@ MidiFile = class 'MidiFile' {
     end)
   end,
 
+  --- Change the notes of every track and leave everything else as it is; see
+  -- `Track:map_notes`. The notes of a track are written before the function
+  -- gets those of the next one.
+  -- @function MidiFile:map_notes
+  -- @param transform function Called with a `Note` and the index of its
+  --   track; returns a `Note`, or nil to leave the note out
+  -- @return MidiFile A new MIDI file
+  map_notes = function(self, transform)
+    local tracks = llx.List{}
+    for i, track in ipairs(self.tracks) do
+      tracks:insert(track:_map_notes(function(note)
+        return transform(note, i)
+      end))
+    end
+    return self:_with_tracks(self.format, tracks)
+  end,
+
   --- Move the notes of every track towards a grid; see `Track:quantize`.
   -- @function MidiFile:quantize
   -- @param grid number Grid spacing in ticks
