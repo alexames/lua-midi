@@ -283,23 +283,21 @@ end
 --- Find the packets of system exclusive messages that are split over several
 -- events.
 -- @param entries table Array of entries in order, with their routing
--- @return table For the index of each packet, that of the first one of its
---   message
+-- @return table Set of the indexes of the packets
 -- @local
 local function _find_packets(entries)
-  local packets = {}
+  local is_packet = {}
   local starts = {}  -- by port, the first packet of an unfinished message
   for i, entry in ipairs(entries) do
     local event, port = entry.event, entry.port
     if event.class == midi_event.SystemExclusiveEvent then
       starts[port] = not event.is_terminated and i or nil
     elseif event.class == midi_event.EscapeEvent and starts[port] then
-      local start = starts[port]
-      packets[start], packets[i] = start, start
+      is_packet[starts[port]], is_packet[i] = true, true
       if event.data[#event.data] == 0xF7 then starts[port] = nil end
     end
   end
-  return packets
+  return is_packet
 end
 
 --- Choose the track of every entry when splitting by channel.
@@ -309,16 +307,17 @@ end
 -- - in order with the other system messages of its port
 -- - before what follows it, except for note offs
 -- - after what comes before it, except for notes, as far as the others allow
--- The packets of a system exclusive message all stay in the track of the
--- first one, and get its prefix.
+-- A system exclusive message in several packets always goes to the first
+-- track, where it does not get in the way of the other messages.
 -- @param entries table Array of entries in order, with their routing
 -- @return table Array of the channel for each entry, -1 for the first track
 -- @local
 local function _split_by_channel(entries)
-  local packets = _find_packets(entries)
+  local is_packet = _find_packets(entries)
   local channels = {}
   for i, entry in ipairs(entries) do
-    if packets[i] then entry.prefix = entries[packets[i]].prefix end
+    -- Nothing in the first track would end the prefix.
+    if is_packet[i] then entry.prefix = nil end
     local channel = entry.event.channel or entry.prefix or -1
     channels[i] = channel <= 15 and channel or -1
   end
@@ -332,7 +331,7 @@ local function _split_by_channel(entries)
     limits[i] = first[port or 0] or 15
     local is_note_off = event.class == midi_event.NoteEndEvent
       or event.class == midi_event.NoteBeginEvent and event.velocity == 0
-    if event.channel and not is_note_off or packets[i] then
+    if event.channel and not is_note_off or is_packet[i] then
       first[port] = math.min(limits[i], channels[i])
     end
   end
@@ -350,21 +349,17 @@ local function _split_by_channel(entries)
         before[port] = before[port] or {}
         before[port][event.channel] = true
       end
-    elseif port then  -- a system message
-      if not packets[i] then
-        local channel = math.max(channels[i], last[port] or -1)
-        for other = limits[i], channel + 1, -1 do
-          if before[port] and before[port][other] then
-            channel = other
-            break
-          end
+    elseif port and not is_packet[i] then  -- a whole system message
+      local channel = math.max(channels[i], last[port] or -1)
+      for other = limits[i], channel + 1, -1 do
+        if before[port] and before[port][other] then
+          channel = other
+          break
         end
-        channel = math.min(channel, limits[i])
-        -- Nothing in the first track would end the prefix.
-        if channel == -1 and channels[i] ~= -1 then entry.prefix = nil end
-        channels[i] = channel
       end
-      last[port] = math.max(channels[i], last[port] or -1)
+      channel = math.min(channel, limits[i])
+      if channel == -1 and channels[i] ~= -1 then entry.prefix = nil end
+      channels[i], last[port] = channel, channel
     end
   end
   return channels
@@ -853,10 +848,10 @@ Track = class 'Track' {
   --
   -- The tracks are played one after the other at each tick. A system message
   -- goes to another track where it has to, so that its port still gets it in
-  -- order with other system messages, before what follows it, and if both
-  -- allow it, after the settings before it, such as program changes. This can
-  -- change its channel prefix. A system exclusive message that is split over
-  -- several events stays in the track of the first one.
+  -- order with other system messages, before what follows it other than note
+  -- offs, and if both allow it, after the settings before it, such as program
+  -- changes. This can change its channel prefix. A system exclusive message
+  -- that is split over several events goes to the first track.
   -- @return List A track with the events that have no channel, such as
   --   tempo and text, followed by one for each channel in use
   split_channels = function(self)

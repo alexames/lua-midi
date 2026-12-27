@@ -91,7 +91,7 @@ describe('Splitting', function()
     }, Track{sysex(9, {2}), END(0)}, Track{volume(0, 0, 1), END(9)}, Track{
       volume(0, 9, 2), sysex(0, {1}), volume(0, 9, 3), END(9),
     }, Track{on(0, 12, 60, 1), END(9)})
-    -- What follows takes precedence, except for note offs.
+    -- What follows takes precedence.
     check(Track{
       volume(0, 2, 1), sysex(0, {1}), on(0, 1, 60, 1), on(0, 0, 60, 0),
       off(0, 0, 61, 0), END(0),
@@ -116,8 +116,10 @@ describe('Splitting', function()
       return table.concat(channels, ' ')
     end
 
-    local message = sysex(0, {1})
+    local message, clock = sysex(0, {1}), event.TimingClockEvent(0)
     local function set(channel, delta) return volume(delta or 0, channel, 1) end
+    local function first(delta) return sysex(delta or 0, {1}, false) end
+    local function rest(delta) return event.EscapeEvent(delta or 0, {0xF7}) end
     for _, case in ipairs{
       {'none', message},
       {'none', message, set(0)},
@@ -134,6 +136,19 @@ describe('Splitting', function()
       {'3', set(3), set(9), message, set(5)},
       {'9 9', set(9), message, message},
       {'none 9', set(9), message, set(5), message},
+      {'9', event.ProgramChangeEvent(0, 9, 1), message},
+      -- Note offs may come first, and notes before a message later.
+      {'9', set(9), message, off(0, 0, 60, 0)},
+      {'9', set(9), message, on(0, 0, 60, 0)},
+      {'none', on(0, 9, 60, 1), message},
+      -- Messages in several packets are always in the first track.
+      {'none none none', prefix(0, 3), first(), rest(), clock},
+      {'none none none', set(3), clock, first(), rest(9)},
+      {'none none none', first(), set(3, 9), clock, rest()},
+      {'none none 3', set(3), first(), rest(), clock},
+      -- These have only one.
+      {'none none 3', set(3), first(), first(9), rest()},
+      {'none 3', first(), port(0, 1), set(3), rest()},
     } do
       local expected = table.remove(case, 1)
       expect(channels_of(Track(case))).to.be_equal_to(expected)
@@ -175,10 +190,18 @@ describe('Splitting', function()
     }, Track{start, escape(9, 2), escape(0, 3, 0xF7), END(0)}, Track{
       volume(0, 5, 1), volume(9, 5, 2), escape(0, 0xFA), END(0),
     })
+    -- Another message and what follows it can stay in order.
     check(Track{
-      prefix(0, 3), start, volume(0, 5, 1), escape(9, 2, 0xF7), END(0),
-    }, Track{END(9)}, Track{prefix(0, 3), start, escape(9, 2, 0xF7), END(0)},
-      Track{volume(0, 5, 1), END(9)})
+      prefix(0, 1), start, escape(0, 2, 0xF7), sysex(0, {3}), volume(0, 0, 1),
+      END(0),
+    }, Track{start, escape(0, 2, 0xF7), END(0)}, Track{
+      prefix(0, 1), sysex(0, {3}), volume(0, 0, 1), END(0),
+    })
+    check(Track{
+      prefix(0, 1), start, escape(9, 2, 0xF7), off(0, 1, 60, 0), start,
+      escape(0, 0xF7), END(0),
+    }, Track{start, escape(9, 2, 0xF7), start, escape(0, 0xF7), END(0)},
+      Track{off(9, 1, 60, 0), END(0)})
     -- There is no channel event that would end the prefix in the first track.
     check(Track{
       start, prefix(9, 3), escape(0, 2, 0xF7), prefix(0, 4), sysex(0, {2}),
