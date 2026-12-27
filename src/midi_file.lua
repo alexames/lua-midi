@@ -1507,8 +1507,9 @@ MidiFile = class 'MidiFile' {
   --   string, and `track`, the index of the track, if it is about one.
   --   There is none for what is not part of the music: chunks of other
   --   types, further data in the file header, zeros that pad a track, and
-  --   other data after the end of the last track. A RIFF file that ends too
-  --   early always gives one, even if only such data is missing.
+  --   other data after the end of the last track. A RIFF file that ends
+  --   before its data chunk does always gives one, even if only such data
+  --   is missing.
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')
