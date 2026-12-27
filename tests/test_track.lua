@@ -164,4 +164,59 @@ describe('TrackCloneTests', function()
   end)
 end)
 
+describe('Track names', function()
+  local midi = require 'lua-midi'
+  local event = midi.event
+  local name = event.SequenceNameEvent
+  local prefix = event.PrefixAssignmentEvent
+  local note = event.NoteBeginEvent(0, 3, 60, 100)
+
+  it('should be read from the first name', function()
+    expect(Track():get_name()).to.be_nil()
+    expect(Track{event.TextEvent(0, 'a'), note}:get_name()).to.be_nil()
+    expect(Track{note, name(5, 'Bass'), name(0, 'b')}:get_name())
+      .to.be_equal_to('Bass')
+    expect(Track{name(0, '')}:get_name()).to.be_equal_to('')
+  end)
+
+  it('should not be those of channels if there is another', function()
+    local track = Track{prefix(0, 3), name(0, 'Bass'), note}
+    expect(track:get_name()).to.be_equal_to('Bass')
+    track.events:insert(name(0, 'Song'))
+    expect(track:get_name()).to.be_equal_to('Song')
+  end)
+
+  it('should be changed in place', function()
+    local track = Track{note, name(5, 'a'), name(0, 'b')}
+    track:set_name('Bass')
+    expect(track == Track{note, name(5, 'Bass'), name(0, 'b')}).to.be_true()
+    expect(track:get_name()).to.be_equal_to('Bass')
+  end)
+
+  it('should be added at the start', function()
+    local track = Track()
+    track:set_name('a')
+    expect(track == Track{name(0, 'a')}).to.be_true()
+
+    local number = event.SetSequenceNumberEvent(0, 7)
+    track = Track{number, event.TextEvent(9, 'b')}
+    track:set_name('a')
+    expect(track == Track{number, name(0, 'a'), event.TextEvent(9, 'b')})
+      .to.be_true()
+
+    track = Track{prefix(0, 3), name(0, 'Bass'), note}
+    track:set_name('Song')
+    expect(track == Track{
+      name(0, 'Song'), prefix(0, 3), name(0, 'Bass'), note}).to.be_true()
+    expect(track:get_name()).to.be_equal_to('Song')
+  end)
+
+  it('should be strings', function()
+    for _, invalid in ipairs{5, {65}, true} do
+      expect(pcall(Track().set_name, Track(), invalid)).to.be_false()
+    end
+    expect(pcall(Track().set_name, Track())).to.be_false()
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)

@@ -41,6 +41,10 @@ for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
 end
 
+-- Read and change track names
+for _, named in ipairs(song.tracks) do print(named:get_name()) end
+song.tracks[1]:set_name('My Song')
+
 -- Look up the time and key signature in effect at a tick
 local signature = song:get_time_signature_map():get(960)
 print(signature.numerator, signature.denominator)
