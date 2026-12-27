@@ -137,7 +137,51 @@ describe('Wrong track lengths', function()
       chunk(text)), expected, expected)).to.be_equal_to(0)
   end)
 
+  it('should not make up events from what follows', function()
+    local one = Track{on(0, 0, 60, 1)}
+    local data = file(2, chunk(NOTE), 'X\163IH' .. uint32(2) .. 'ab',
+      chunk(body))
+    expect(MidiFile.from_bytes(data).tracks[1] == one).to.be_true()
+    expect_tracks(data, one, whole)
+    expect_tracks(file(2, chunk(NOTE), 'MTr'), one)
+    expect_tracks(file(2, chunk(NOTE), 'XFIH' .. uint32(900) .. 'abc',
+      chunk(body)), one, whole)
+    expect_tracks(file(1, chunk(''), '\0\0\0\0'), Track{})
+  end)
+
+  it('should not search the data of a sound file for tracks', function()
+    for _, data in ipairs{
+      file(1, chunk('\0\144MTrk\0\0\60\1' .. END_BYTES)),
+      file(2, chunk(body .. '\0\255\1\5MTrk\0'), chunk(body)),
+    } do
+      local result, warnings = MidiFile.from_bytes(data, LENIENT)
+      expect(result == MidiFile.from_bytes(data)).to.be_true()
+      expect(#warnings).to.be_equal_to(0)
+    end
+  end)
+
   it('should take linear time', function()
+    local function expect_fast(part, count)
+      local parts = {'MThd\0\0\0\6\0\1\255\255\0\96'}
+      for i = 1, count do parts[i + 1] = part(count - i) end
+      local data = table.concat(parts)
+      local start = os.clock()
+      MidiFile.from_bytes(data, LENIENT)
+      expect(os.clock() - start < 5).to.be_true()
+    end
+    expect_fast(function()
+      return 'MTrk\1\0\0\0' .. END_BYTES
+    end, 12000)
+    for _, length in ipairs{'\0\0\0\1', '\255\255\255\255'} do
+      expect_fast(function(following)
+        local rest = following * 15
+        return 'MTrk' .. length .. '\0\255\1' .. string.char(
+          128 + math.floor(rest / 0x200000) % 128,
+          128 + math.floor(rest / 0x4000) % 128,
+          128 + math.floor(rest / 0x80) % 128, rest % 128)
+      end, 6000)
+    end
+
     local count = 3000
     local run = string.rep('AAAA\0\0\0\0', 4 * count) .. '\1'
     local parts = {'MThd\0\0\0\6\0\1\255\255\0\96'}

@@ -194,17 +194,56 @@ local function _chunk_follower(data)
   end
 end
 
---- Read the tracks of a damaged file.
--- Tracks are read event by event until their End of Track event, the header
--- of another track or an unreadable event. Their length is only relied on
--- where that agrees with what is found.
+--- Read tracks where the header and the chunks say they are.
 -- @param data string Everything after the header chunk
 -- @param tracks_count number Number of tracks the header declares
 -- @param options table See `MidiFile.read`
 -- @param warnings table Array to add to
+-- @return List|nil The tracks, or nil if the chunks do not fit the data or
+--   a track does not lead to an End of Track event
+-- @local
+local function _read_declared_tracks(data, tracks_count, options, warnings)
+  local tracks = llx.List{}
+  local position = 1
+  while #tracks < tracks_count do
+    local length = _uint32_at(data, position + 4)
+    local start = position + 8
+    if not length or start + length > #data + 1 then return nil end
+    if string.sub(data, position, position + 3) == 'MTrk' then
+      local index = #tracks + 1
+      local track = midi_track.Track._read_events(
+        midi_io.string_reader(data, start - 1, start - 1 + length), options, {
+          warn = function(message)
+            table.insert(warnings, {track = index, message = message})
+          end,
+        })
+      local last = track.events[#track.events]
+      if not last or last.class ~= midi_event.EndOfTrackEvent then
+        return nil
+      end
+      table.insert(tracks, track)
+    end
+    position = start + length
+  end
+  return tracks
+end
+
+--- Whether four bytes could be the type of a chunk rather than events.
+-- They are if at least three of them are letters or digits.
+-- @local
+local function _is_like_chunk_type(data, position)
+  local bytes = string.sub(data, position, position + 3)
+  return select(2, string.gsub(bytes, '%w', '')) >= 3
+end
+
+--- Find the tracks of a damaged file.
+-- Tracks are read event by event until their End of Track event, the header
+-- of another track or an unreadable event. Their length is only relied on
+-- where that agrees with what is found. The parameters are those of
+-- `_read_declared_tracks`.
 -- @return List The tracks
 -- @local
-local function _read_tracks_leniently(data, tracks_count, options, warnings)
+local function _recover_tracks(data, tracks_count, options, warnings)
   local tracks = llx.List{}
   local follow_chunks = _chunk_follower(data)
 
@@ -212,12 +251,22 @@ local function _read_tracks_leniently(data, tracks_count, options, warnings)
     table.insert(warnings, {track = index, message = message})
   end
 
+  -- Remembers the last search, so that nothing is searched twice.
+  local searched_from, last_found
+  local function find_track(position)
+    if not searched_from or position < searched_from
+        or last_found and position > last_found then
+      searched_from, last_found = position, _find_track(data, position)
+    end
+    return last_found
+  end
+
   -- Find the track after a position, which should hold a chunk.
   local function next_track(position)
     local found = follow_chunks(position)
     if not found then
       warn('Skipped data that is not a chunk')
-      found = _find_track(data, position)
+      found = find_track(position)
     end
     return found
   end
@@ -230,31 +279,28 @@ local function _read_tracks_leniently(data, tracks_count, options, warnings)
     local start = position + 8
     local declared = start + length  -- the position after the track
     local is_followed = follow_chunks(declared) ~= nil
-    local header = _find_track(data, start)
+    local reader = midi_io.string_reader(data, start - 1)
 
-    -- Where a last track ends by its length, unless more of it turns up
+    -- Where the track ends by its length, unless more of it turns up
     local ending
     local events_read = 0
 
-    local function is_end(offset, next_offset, event)
-      local at, next_at = offset + 1, next_offset and next_offset + 1
-      while header and header < at do header = _find_track(data, at) end
-      if not event then
-        if at == declared and is_last and length > 0 and not is_followed then
-          ending = {
-            offset = offset, events = events_read, warnings = #warnings}
-        end
-        return at == header or at == declared and is_followed
+    local function is_end(offset)
+      local at = offset + 1
+      local header = find_track(at)
+      if at == header or at == declared and is_followed then return true end
+      if at == declared then
+        ending = {
+          offset = offset, events = events_read, warnings = #warnings}
       end
       events_read = events_read + 1
-      -- Text or other data can hold what looks like a header.
-      return header ~= nil and header < next_at
-        and (event.channel ~= nil or next_at > declared)
+      -- No event may run into what follows the track.
+      reader:limit((is_followed and declared or header or #data + 1) - 1)
+      return false
     end
 
-    local finish = is_followed and declared - 1 or #data
     local track, offset, problem = midi_track.Track._read_events(
-      midi_io.string_reader(data, start - 1, finish), finish, options, {
+      reader, options, {
         warn = function(message) warn(message, index) end,
         is_end = is_end,
       })
@@ -264,17 +310,27 @@ local function _read_tracks_leniently(data, tracks_count, options, warnings)
     local is_complete = last ~= nil
       and last.class == midi_event.EndOfTrackEvent
     if ending and not is_complete then
-      -- What follows is only part of the track if it leads to its end.
-      while #track.events > ending.events do table.remove(track.events) end
-      while #warnings > ending.warnings do table.remove(warnings) end
-      offset, problem = ending.offset, nil
+      -- What follows the declared end is only part of the track if it leads
+      -- to its end or to another track, and is not a chunk of its own.
+      local is_part = not is_last and not problem
+        and find_track(offset + 1) == offset + 1
+        and not _is_like_chunk_type(data, declared)
+      if length == 0 then
+        is_part = is_part or #track.events > 0
+      end
+      if not is_part then
+        while #track.events > ending.events do table.remove(track.events) end
+        while #warnings > ending.warnings do table.remove(warnings) end
+        offset, problem = ending.offset, nil
+      end
     end
     local after = offset + 1
+
     if problem then
       warn('Track ends at an unreadable event: ' .. problem, index)
       if is_last then return nil end
       -- A length that is too long can hide other tracks.
-      local hidden = _find_track(data, after)
+      local hidden = find_track(after)
       if is_followed and not (hidden and hidden < declared
           and follow_chunks(hidden + 8 + _uint32_at(data, hidden + 4))) then
         return follow_chunks(declared)
@@ -284,7 +340,7 @@ local function _read_tracks_leniently(data, tracks_count, options, warnings)
 
     if is_complete and after < declared and declared <= #data + 1 then
       -- What is left should be padding.
-      local hidden = _find_track(data, after)
+      local hidden = find_track(after)
       if not hidden or hidden >= declared then
         if is_last then return nil end
         return next_track(declared)
@@ -300,7 +356,7 @@ local function _read_tracks_leniently(data, tracks_count, options, warnings)
     end
     warn('Track has a wrong length', index)
     if is_last then return nil end
-    return follow_chunks(after) or _find_track(data, after)
+    return follow_chunks(after) or find_track(after)
   end
 
   local position = tracks_count > 0 and next_track(1) or nil
@@ -690,10 +746,15 @@ MidiFile = class 'MidiFile' {
     midi_io.readBytes(file, header_length - 6)
 
     if options and options.lenient then
+      local data = midi_io.readAvailable(file, math.huge)
       local warnings = {}
-      midi_file.tracks = _read_tracks_leniently(
-        midi_io.readAvailable(file, math.huge), tracks_count, options,
-        warnings)
+      local tracks =
+        _read_declared_tracks(data, tracks_count, options, warnings)
+      if not tracks then
+        warnings = {}
+        tracks = _recover_tracks(data, tracks_count, options, warnings)
+      end
+      midi_file.tracks = tracks
       return midi_file, warnings
     end
 

@@ -641,18 +641,16 @@ Track = class 'Track' {
   --- Read the events of a track up to its End of Track event.
   -- Bytes after that event, such as padding, are not part of the track.
   -- @param reader table Reader of `midi_io.string_reader`
-  -- @param finish number Offset the events end before
   -- @param options table Optional; see `MidiFile.read`
   -- @param recovery table Optional, for a lenient read: `warn`, a function
   --   called with a message for each repaired value, and `is_end`, one
-  --   called with the offset before each event, and with the offsets before
-  --   and after it and the event once it is read. It returns whether the
-  --   track ends before that event.
+  --   called with the offset before each event, which returns whether the
+  --   track ends there. It can change the limit of the reader.
   -- @return Track A Track object populated with parsed events
   -- @return number Offset of the first byte after the events read
   -- @return string|nil Why a lenient read ended early, nil if it did not
   -- @local
-  _read_events = function(reader, finish, options, recovery)
+  _read_events = function(reader, options, recovery)
     local track = Track()
     local context = _new_context()
     context.lenient = options and options.lenient
@@ -661,13 +659,11 @@ Track = class 'Track' {
     local offset = reader:seek()
     local function read_events()
       -- An event running past the end of the data raises an EOF error.
-      while offset < finish do
+      while reader:available() > 0 do
         if is_end and is_end(offset) then return end
         local event = midi_event.Event.read(reader, context)
-        local next_offset = reader:seek()
-        if is_end and is_end(offset, next_offset, event) then return end
         table.insert(track.events, event)
-        offset = next_offset
+        offset = reader:seek()
         if _is_end(event) then return end
       end
     end
@@ -693,7 +689,7 @@ Track = class 'Track' {
       and midi_io.readAvailable or midi_io.readBytes
     local data = read(file, track_byte_length)
     local track =
-      Track._read_events(midi_io.string_reader(data), #data, options)
+      Track._read_events(midi_io.string_reader(data), options)
     return track
   end,
 

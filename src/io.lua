@@ -85,6 +85,13 @@ end
 -- @return string The bytes read
 -- @raise error on unexpected EOF
 function readBytes(file, n)
+  -- A reader of a string can tell right away.
+  local available = file.available and file:available()
+  if available and n > available then
+    error(compat.format(
+      'Unexpected end of MIDI data (wanted %d bytes, got %d)', n, available),
+      2)
+  end
   local parts = {}
   while n > 0 do
     local size = math.min(n, 65536)
@@ -222,7 +229,8 @@ end
 
 --- Create a file-like reader over a string.
 -- The returned object supports `read(n)`, returning nil at the end, and
--- `seek()`, returning the current offset.
+-- `seek()`, returning the current offset. `available()` returns the number of
+-- bytes left, and `limit(finish)` changes the offset to stop before.
 -- @param bytes string The data to read
 -- @param offset number Offset to start at (default 0)
 -- @param finish number Offset to stop before (default: the end)
@@ -240,6 +248,12 @@ function string_reader(bytes, offset, finish)
     end,
     seek = function()
       return position
+    end,
+    available = function()
+      return finish - position
+    end,
+    limit = function(_, new_finish)
+      finish = new_finish
     end,
   }
 end
