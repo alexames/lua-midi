@@ -221,4 +221,86 @@ describe('MidiFileEqualityTests', function()
   end)
 end)
 
+describe('Playback events', function()
+  local tempo, port = event.SetTempoEvent, event.PortChannelPrefixEvent
+
+  local function expect_events(file, pattern, expected)
+    local i = 0
+    for seconds, played, tick, track, on_port in file:playback_events(pattern)
+    do
+      i = i + 1
+      expect(math.abs(seconds - expected[i][1]) < 1e-9).to.be_true()
+      expect(tostring(played)).to.be_equal_to(tostring(expected[i][2]))
+      expect(tick).to.be_equal_to(expected[i][3])
+      expect(track).to.be_equal_to(expected[i][4])
+      expect(on_port).to.be_equal_to(expected[i][5])
+    end
+    expect(i).to.be_equal_to(#expected)
+  end
+
+  local function tracks()
+    return {
+      Track{tempo(0, 500000), tempo(100, 1000000), EndOfTrackEvent(100)},
+      Track{NoteBeginEvent(0, 0, 60, 1), NoteEndEvent(100, 0, 60, 0)},
+      Track{
+        port(0, 1), NoteBeginEvent(50, 1, 62, 1), port(50, 2),
+        NoteEndEvent(0, 1, 62, 0), EndOfTrackEvent(100),
+      },
+    }
+  end
+
+  it('should be in the order of ticks and tracks', function()
+    local file = MidiFile{ticks = 100, tracks = tracks()}
+    expect_events(file, nil, {
+      {0, tempo(0, 500000), 0, 1, 0},
+      {0, NoteBeginEvent(0, 0, 60, 1), 0, 2, 0},
+      {0, port(0, 1), 0, 3, 1},
+      {0.25, NoteBeginEvent(50, 1, 62, 1), 50, 3, 1},
+      {0.5, tempo(100, 1000000), 100, 1, 0},
+      {0.5, NoteEndEvent(100, 0, 60, 0), 100, 2, 0},
+      {0.5, port(50, 2), 100, 3, 2},
+      {0.5, NoteEndEvent(0, 1, 62, 0), 100, 3, 2},
+      {1.5, EndOfTrackEvent(100), 200, 1, 0},
+      {1.5, EndOfTrackEvent(100), 200, 3, 2},
+    })
+    local _, first = file:playback_events()()
+    expect(rawequal(first, file.tracks[1].events[1])).to.be_true()
+  end)
+
+  it('should be those of one pattern in format 2', function()
+    local file = MidiFile{format = 2, ticks = 100, tracks = tracks()}
+    expect_events(file, 2, {
+      {0, NoteBeginEvent(0, 0, 60, 1), 0, 2, 0},
+      {0.5, NoteEndEvent(100, 0, 60, 0), 100, 2, 0},
+    })
+    expect(pcall(file.playback_events, file)).to.be_false()
+    expect(pcall(file.playback_events, file, 4)).to.be_false()
+  end)
+
+  it('should follow SMPTE time division', function()
+    local file = MidiFile{tracks = tracks()}
+    file:set_smpte_timing(25, 4)
+    local last
+    for seconds in file:playback_events() do last = seconds end
+    expect(last).to.be_equal_to(2)
+  end)
+
+  it('should not follow changes to the tracks', function()
+    local file = MidiFile{ticks = 100, tracks = tracks()}
+    local count = 0
+    for _, _, _, track in file:playback_events() do
+      count = count + 1
+      table.remove(file.tracks[track].events)
+      file.tracks:insert(Track{tempo(0, 1)})
+    end
+    expect(count).to.be_equal_to(10)
+  end)
+
+  it('should end', function()
+    local next_event = MidiFile():playback_events()
+    expect(next_event()).to.be_nil()
+    expect(next_event()).to.be_nil()
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)

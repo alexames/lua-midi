@@ -41,6 +41,13 @@ for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
 end
 
+-- Go through the events of all tracks in the order they are played
+for seconds, event, tick, track, port in song:playback_events() do
+  if event.class == midi.event.MarkerEvent then
+    print(seconds, event:get_text())
+  end
+end
+
 -- Look up the time and key signature in effect at a tick
 local signature = song:get_time_signature_map():get(960)
 print(signature.numerator, signature.denominator)
