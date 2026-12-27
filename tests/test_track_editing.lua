@@ -483,6 +483,11 @@ describe('Playing files that reset devices together', function()
     -- A file without notes sends all of its own before the first one.
     expect_merged({file(100, Track{gm(5), END(1)}), song(gs(0))},
       Track{gm(0), END(6)}, track())
+    -- Events can still be added with the methods of a list.
+    local events = MidiFile.merge{file(100, Track{END(1)}), song(gs(0))}
+      .tracks[1].events
+    events:insert(program(0, 0, 5))
+    expect(#events).to.be_equal_to(3)
   end)
 
   it('should do so after what describes the first track', function()
@@ -525,13 +530,12 @@ describe('Playing files that reset devices together', function()
 
   it('should leave out what their own resets undo', function()
     local volume, same = sysex.master_volume(0, 9), program(0, 0, 5)
-    local early = song(same, bend(0, 1, 6), volume, gm(1), same, port(0, 1),
-      program(0, 0, 7))
-    local left = track(program(1, 0, 5), port(0, 1), program(0, 0, 7))
+    local early = song(same, bend(0, 1, 6), volume, gm(1), same)
+    local left = track(program(1, 0, 5))
     expect_merged({song(gs(0)), early}, track(gs(0)), left)
     -- The one whose resets are used keeps it, but before them.
-    expect_merged({early, early}, track(same, bend(0, 1, 6), volume, gm(0),
-      program(1, 0, 5), port(0, 1), program(0, 0, 7)), left)
+    expect_merged({early, early},
+      track(same, bend(0, 1, 6), volume, gm(0), program(1, 0, 5)), left)
   end)
 
   it('should keep what is only reset on some devices', function()
@@ -553,16 +557,32 @@ describe('Playing files that reset devices together', function()
     expect_merged(
       {song(gm(0)), song(program(0, 0, 4), event.SystemResetEvent(0))},
       track(gm(0)), track())
+    -- The first file still decides.
+    expect_merged({song(reset(0)), song(gs(0))}, track(reset(0)), track())
   end)
 
-  it('should not count a reset at the end of settings', function()
-    local settings = file(100, Track{program(0, 0, 4), gm(9), END(0)})
+  it('should keep settings that are meant for other files', function()
+    local volume = sysex.master_volume(0, 9)
+    -- A reset only undoes what comes at the same tick.
+    local settings = file(100, Track{
+      volume, program(0, 0, 3), gm(0), program(0, 0, 4), gm(9), gs(0),
+      program(0, 0, 5), END(0)})
     expect_merged({settings, song()}, settings.tracks[1], track())
-    expect_merged({song(), settings}, track(), Track{program(0, 0, 4), END(9)})
-    -- But it can come before some.
-    expect_merged({song(), file(100, Track{
-        program(0, 0, 4), gm(9), program(0, 0, 5), gs(0), END(0)})},
-      track(program(0, 0, 4), gm(0)), Track{program(9, 0, 5), END(0)})
+    expect_merged({song(), settings},
+      track(volume, program(0, 0, 3), gm(0)),
+      Track{program(0, 0, 4), program(9, 0, 5), END(0)})
+    -- They can end with a reset, or be played twice.
+    local ended = file(100, Track{volume, gm(9), END(0)})
+    expect_merged({ended, song()}, ended.tracks[1], track())
+    expect_merged({song(), ended}, track(), Track{volume, END(9)})
+    local twice = file(100, Track{gs(0), volume, END(50)}):loop(2)
+    expect_merged({twice, song()}, twice.tracks[1], track())
+    expect_merged({song(gs(0)), twice}, track(gs(0)),
+      Track{volume, sysex.master_volume(50, 9), END(50)})
+    -- Notes on another port do not matter.
+    expect_merged({song(), file(100,
+        Track{port(0, 1), volume, gm(9), port(0, 0), on(0, 0, 60, 1), END(0)})},
+      track(), Track{port(0, 1), volume, port(9, 0), on(0, 0, 60, 1), END(0)})
   end)
 
   it('should do so for every port', function()
