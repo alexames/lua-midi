@@ -501,38 +501,65 @@ local function _in_playing_order(tracks)
   return entries
 end
 
---- List the messages before the first note of a file that reset a device.
+--- Find the messages that reset a device before the first note of a file.
+-- The first note is that on the MIDI port that a message is sent to.
 -- @param file MidiFile The file, which must not have format 2
--- @return table Array of tables with an `event` and the `port` it is sent to
+-- @return table Array of entries with a message as `event`, its `tick` and
+--   its `port`
+-- @return table Set of these messages and of the channel events before them
+--   on the same port, whose effect they undo
 -- @local
-local function _leading_resets(file)
-  local resets = {}
+local function _find_leading_resets(file)
+  local resets, is_undone = {}, {}
+  local has_note, sent = {}, {}  -- by port; channel events since the last reset
   for _, entry in ipairs(_in_playing_order(file.tracks)) do
-    local event = entry.event
+    local event, port = entry.event, entry.port
     if event.class == midi_event.NoteBeginEvent and event.velocity > 0 then
-      break
+      has_note[port] = true
+    elseif not has_note[port] then
+      sent[port] = sent[port] or {}
+      if event.channel then
+        table.insert(sent[port], event)
+      elseif sysex.is_reset(event) then
+        table.insert(resets, entry)
+        is_undone[event] = true
+        for _, undone in ipairs(sent[port]) do is_undone[undone] = true end
+        sent[port] = {}
+      end
     end
-    if sysex.is_reset(event) then table.insert(resets, entry) end
   end
-  return resets
+  return resets, is_undone
 end
 
---- Put messages at the very start of a track, changing the track.
+-- Meta events that apply to what follows them
+local IS_ROUTING = {
+  [midi_event.PortChannelPrefixEvent] = true,
+  [midi_event.PrefixAssignmentEvent] = true,
+}
+
+--- Put messages at the start of a track, before everything that is sent.
+-- They come after the meta events that describe the track. The track and the
+-- messages are changed.
 -- @param track Track The track
 -- @param messages table Array of tables with an `event` and the `port` to
 --   send it to
 -- @local
 local function _send_first(track, messages)
-  local events, port = track.events, 0
-  -- A sequence number comes before everything else.
-  local has_number =
-    events[1] and events[1].class == midi_event.SetSequenceNumberEvent
-  local position = has_number and 2 or 1
+  local events = track.events
+  local position = 1
+  while events[position] and events[position].time_delta == 0
+      and midi_event.MetaEvent:__isinstance(events[position])
+      and events[position].class ~= midi_event.EndOfTrackEvent
+      and not IS_ROUTING[events[position].class] do
+    position = position + 1
+  end
+
   local function add(event)
     event.time_delta = 0
     table.insert(events, position, event)
     position = position + 1
   end
+  local port = 0
   local function change_port(new_port)
     if new_port == port then return end
     port = new_port
@@ -540,7 +567,7 @@ local function _send_first(track, messages)
   end
   for _, message in ipairs(messages) do
     change_port(message.port)
-    add(message.event:clone())
+    add(message.event)
   end
   change_port(0)
 end
@@ -1141,11 +1168,16 @@ MidiFile = class 'MidiFile' {
   -- before.
   --
   -- Files that use the same channels of a MIDI port share the programs,
-  -- controllers and notes of these channels. Messages that reset a device
-  -- (see `sysex.is_reset`) are left out of all files but the first, as they
-  -- would undo the settings of those before. As they can also turn on GS or XG
-  -- mode, those ahead of the first note of a file are moved to the very start
-  -- instead if no file before has any there for the same MIDI port.
+  -- controllers and notes of these channels.
+  --
+  -- Messages that reset a device (see `sysex.is_reset`) would undo the
+  -- settings of the other files. So a port only gets those of one file, the
+  -- first that sends any before its first note there. They come before
+  -- everything else, and a GS or XG mode that they turn on applies to all
+  -- files. To give a device time to reset, `shift` the files before. What a
+  -- file sends to channels before its own resets is left out too, as it has
+  -- no effect. Resets after the first note are only kept in the first file,
+  -- and undo the settings of all files.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
@@ -1153,24 +1185,35 @@ MidiFile = class 'MidiFile' {
   -- @usage
   -- local song = MidiFile.merge{melody, accompaniment}
   merge = function(files)
-    local tracks = llx.List{}
-    local resets = {}  -- those to move to the start
-    local reset_by = {}  -- by port, the index of the first file with a reset
-    for i, file in ipairs(_with_same_division(files)) do
-      for _, reset in ipairs(_leading_resets(file)) do
+    local parts = {}
+    local moved = {}  -- the resets to send first
+    local reset_by = {}  -- by port, the index of the file whose resets it gets
+    for i, file in ipairs(files) do
+      -- In a copy, every event is an object of its own.
+      local part = file:clone()
+      local resets, is_undone = _find_leading_resets(part)
+      -- Those of the first file can stay if they come at tick 0, as what the
+      -- other files send there follows.
+      local last = resets[#resets]
+      local is_changed = i > 1 or last and last.tick > 0
+      for _, reset in ipairs(resets) do
         reset_by[reset.port] = reset_by[reset.port] or i
-        if i > 1 and reset_by[reset.port] == i then
-          table.insert(resets, reset)
+        if is_changed and reset_by[reset.port] == i then
+          table.insert(moved, reset)
         end
       end
-      for _, track in ipairs(file.tracks) do
-        tracks:insert(i == 1 and track:clone() or track:filter(function(event)
-          return not IS_FILE_SETTING[_class_of(event)]
-            and not sysex.is_reset(event)
-        end))
-      end
+      parts[i] = not is_changed and part or part:filter(function(event)
+        return not is_undone[event] and (i == 1
+          or not IS_FILE_SETTING[_class_of(event)]
+            and not sysex.is_reset(event))
+      end)
     end
-    if #resets > 0 then _send_first(tracks[1], resets) end
+
+    local tracks = llx.List{}
+    for _, part in ipairs(_with_same_division(parts)) do
+      tracks:extend(part.tracks)
+    end
+    if #moved > 0 then _send_first(tracks[1], moved) end
     return files[1]:_with_tracks(1, tracks)
   end,
 
