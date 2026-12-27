@@ -115,12 +115,18 @@ local function _new_routing()
 end
 
 --- Record the port and channel prefix that apply to the entries of a track.
--- The port is 0 where the track does not give one.
+-- The port is 0 where the track does not give one. MIDI Port and Channel
+-- Prefix events that are to be dropped do not count.
 -- @local
 local function _record_routing(entries)
   local routing = _new_routing()
   for _, entry in ipairs(entries) do
-    routing:advance(entry.event)
+    local class = entry.event.class
+    if not (entry.is_dropped
+        and (class == midi_event.PortChannelPrefixEvent
+          or class == midi_event.PrefixAssignmentEvent)) then
+      routing:advance(entry.event)
+    end
     if _takes_port(entry.event) then entry.port = routing.port or 0 end
     if _takes_prefix(entry.event) then entry.prefix = routing.prefix end
   end
@@ -407,6 +413,126 @@ Track = class 'Track' {
     table.insert(merged,
       {tick = length, event = midi_event.EndOfTrackEvent(0)})
     return Track.from_absolute(_restore_routing(_sorted(merged)))
+  end,
+
+  --- Add events at a tick.
+  -- They are put after those the track has at that tick, and are sent to the
+  -- MIDI port in effect there unless they include a MIDI Port event. The
+  -- track gets longer if needed.
+  -- @function Track:insert
+  -- @param tick number Absolute tick that the delta times of the events
+  --   count from
+  -- @param events TimedEvent|table An event, or an array of them, such as
+  --   `rpn_events` returns
+  -- @return Track A new track
+  -- @usage
+  -- local marked = track:insert(960, event.MarkerEvent(0, 'Chorus'))
+  insert = function(self, tick, events)
+    assert(type(tick) == 'number' and tick >= 0 and tick < math.huge
+      and tick % 1 == 0, 'Tick must be a whole number from 0')
+    if events.time_delta then events = {events} end
+    local added = _entries({events = events})
+    local has_port = false
+    for _, entry in ipairs(_record_routing(added)) do
+      entry.tick = entry.tick + tick
+      has_port = has_port
+        or entry.event.class == midi_event.PortChannelPrefixEvent
+      if not has_port then entry.port = nil end
+    end
+    local entries = _record_routing(_entries(self))
+    for _, entry in ipairs(added) do table.insert(entries, entry) end
+    return Track.from_absolute(_restore_routing(_sorted(entries)))
+  end,
+
+  --- Keep only some of the events.
+  -- The others stay at their ticks, and the track keeps its length. End of
+  -- Track events are not passed to the function.
+  -- @function Track:filter
+  -- @param predicate function Called with each event and its absolute tick;
+  --   returns whether to keep the event
+  -- @return Track A new track
+  -- @usage
+  -- local without_bends = track:filter(function(e)
+  --   return e.class ~= event.PitchWheelChangeEvent
+  -- end)
+  filter = function(self, predicate)
+    local entries = _entries(self)
+    for _, entry in ipairs(entries) do
+      entry.is_dropped = not _is_end(entry.event)
+        and not predicate(entry.event, entry.tick)
+    end
+    local kept = {}
+    for _, entry in ipairs(_record_routing(entries)) do
+      if not entry.is_dropped then table.insert(kept, entry) end
+    end
+    table.insert(kept, {tick = self:get_length(), event = EndOfTrackEvent(0)})
+    return Track.from_absolute(_restore_routing(kept))
+  end,
+
+  --- Join tracks so that each starts where the one before ends.
+  -- Notes that are never ended are ended with their track, but settings of
+  -- channels, such as programs and controllers, stay in effect. Sequence
+  -- numbers and SMPTE offsets are only kept at the start.
+  -- @param tracks table Array of tracks
+  -- @return Track A new track
+  concatenate = function(tracks)
+    local parts, offset = {}, 0
+    for i, track in ipairs(tracks) do
+      parts[i] = {track = track, offset = offset, length = track:get_length()}
+      offset = offset + parts[i].length
+    end
+    return Track._join(parts)
+  end,
+
+  --- Join tracks at given ticks.
+  -- @param parts table Array of {track=, offset=, length=, settings=} in
+  --   order. `length` is that of the part, and `settings` an optional array
+  --   of events to add at its start.
+  -- @return Track A new track
+  -- @local
+  _join = function(parts)
+    local joined = {}
+    for i, part in ipairs(parts) do
+      local entries = _record_routing(_entries(part.track))
+      if i < #parts then
+        for _, pair in ipairs(_pair_notes(entries)) do
+          if not pair.off then
+            table.insert(entries, {
+              tick = part.length,
+              port = pair.port,
+              event = midi_event.NoteEndEvent(
+                0, pair.on.event.channel, pair.on.event.note_number, 0),
+            })
+          end
+        end
+      end
+      for _, event in ipairs(part.settings or {}) do
+        table.insert(joined, {tick = part.offset, event = event})
+      end
+      for _, entry in ipairs(entries) do
+        local class = entry.event.class
+        if i == 1 or class ~= midi_event.SetSequenceNumberEvent
+            and class ~= midi_event.SMPTEOffsetEvent then
+          entry.tick = entry.tick + part.offset
+          table.insert(joined, entry)
+        end
+      end
+      table.insert(joined, {
+        tick = part.offset + part.length, event = EndOfTrackEvent(0)})
+    end
+    return Track.from_absolute(_restore_routing(joined))
+  end,
+
+  --- Repeat the track; see `Track.concatenate`.
+  -- @function Track:loop
+  -- @param count number How many times to play the track, at least 1
+  -- @return Track A new track
+  loop = function(self, count)
+    assert(type(count) == 'number' and count >= 1 and count < math.huge
+      and count % 1 == 0, 'Count must be a whole number from 1')
+    local tracks = {}
+    for i = 1, count do tracks[i] = self end
+    return Track.concatenate(tracks)
   end,
 
   --- Split the track by channel.
