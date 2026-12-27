@@ -28,7 +28,8 @@ local validation = require 'lua-midi.validation'
 
 -- Names looked up in the module environment go through a function, which is
 -- slow for those used on every event.
-local assert, ipairs, math, pcall, table = assert, ipairs, math, pcall, table
+local assert, error, ipairs, math = assert, error, ipairs, math
+local pcall, table = pcall, table
 local rawequal = rawequal
 local tostring, type = tostring, type
 
@@ -193,26 +194,30 @@ local function _restore_routing(entries)
 end
 
 --- Pair the note on and note off events among a track's entries.
--- A note off ends the oldest sounding note of its channel and number.
+-- A note off ends the oldest sounding note of its port, channel and number.
 -- @return table Array of {on=, off=} entries by start; off is nil for a
 --   note that is never ended
 -- @local
 local function _pair_notes(entries)
   local pairs_list = {}
   local sounding = {}
+  local port = 0
   for _, entry in ipairs(entries) do
     local event = entry.event
+    if event.class == midi_event.PortChannelPrefixEvent then
+      port = event:get_port() or port
+    end
     local is_on = event.class == midi_event.NoteBeginEvent
     if is_on or event.class == midi_event.NoteEndEvent then
       local note_number = event.note_number
       if type(note_number) == 'table' then  -- a member of an enum
         note_number = llx.tointeger(note_number)
       end
-      local key = event.channel * 128 + note_number
+      local key = (port * 16 + event.channel) * 128 + note_number
       local queue = sounding[key] or {first = 1}
       sounding[key] = queue
       if is_on and event.velocity > 0 then
-        local pair = {on = entry, key = key}
+        local pair = {on = entry, key = key, port = port}
         table.insert(pairs_list, pair)
         table.insert(queue, pair)
       elseif queue[queue.first] then
@@ -222,6 +227,16 @@ local function _pair_notes(entries)
     end
   end
   return pairs_list
+end
+
+--- Assert that a value is a whole, non-negative number of ticks.
+-- @local
+local function _assert_ticks(ticks, name)
+  if type(ticks) ~= 'number' or not (ticks >= 0 and ticks < math.huge)
+      or ticks % 1 ~= 0 then
+    error(compat.format('%s must be a whole number of ticks from 0, got %s',
+      name, tostring(ticks)), 3)
+  end
 end
 
 --- A note: a note on event together with the note off that ends it.
@@ -234,9 +249,10 @@ end
 -- @field release_velocity number Release velocity (0-127)
 -- @field is_terminated boolean False if no note off was found, in which
 --   case the note lasts until the end of the track
+-- @field port number MIDI port, 0 unless the track has MIDI Port events
 Note = class 'Note' {
   __init = function(self, start, duration, channel, note_number, velocity,
-                    release_velocity, is_terminated)
+                    release_velocity, is_terminated, port)
     self.start = start
     self.duration = duration
     self.channel = channel
@@ -244,6 +260,7 @@ Note = class 'Note' {
     self.velocity = velocity
     self.release_velocity = release_velocity or 0
     self.is_terminated = is_terminated ~= false
+    self.port = port or 0
   end,
 
   __eq = function(self, other)
@@ -255,13 +272,14 @@ Note = class 'Note' {
        and self.velocity == other.velocity
        and self.release_velocity == other.release_velocity
        and self.is_terminated == other.is_terminated
+       and self.port == other.port
   end,
 
   --- Create an independent copy of this note.
   -- @return Note A new note equal to this one
   clone = function(self)
     return Note(self.start, self.duration, self.channel, self.note_number,
-      self.velocity, self.release_velocity, self.is_terminated)
+      self.velocity, self.release_velocity, self.is_terminated, self.port)
   end,
 
   __tostring = function(self)
@@ -307,7 +325,9 @@ Track = class 'Track' {
   -- empty text events.
   -- @param entries table Array of {tick=, event=}
   -- @return Track A new track
+  -- @raise error if a tick is negative or not a whole number
   from_absolute = function(entries)
+    for _, entry in ipairs(entries) do _assert_ticks(entry.tick, 'Tick') end
     local track = Track()
     local tick, last_tick = 0, 0
     local function append(event, at)
@@ -333,31 +353,39 @@ Track = class 'Track' {
   --- Create a track from notes, the counterpart of `get_notes`.
   -- A note that is not terminated gets no note off, but the track lasts at
   -- least until its end. A note off is taken to end the oldest sounding note
-  -- of its pitch, so where one note lies within another of the same channel
-  -- and number, reading the track back swaps their ends.
+  -- of its pitch, so where one note lies within another of the same port,
+  -- channel and number, reading the track back swaps their ends. MIDI Port
+  -- events are added where notes are on another port than those before.
   -- @param notes table Array of `Note` objects in any order
   -- @return Track A new track
+  -- @raise error if a start or duration is negative or not a whole number,
+  --   or a velocity is 0, which would make a note off
   -- @usage
   -- local track = Track.from_notes{
   --   Note(0, 480, 0, 60, 100), Note(480, 480, 0, 64, 100)}
   from_notes = function(notes)
     local entries, starts = {}, {}
     for _, note in ipairs(notes) do
+      _assert_ticks(note.start, 'Note start')
+      _assert_ticks(note.duration, 'Note duration')
+      if note.velocity == 0 then
+        error('The velocity of a note must be 1-127, got 0', 2)
+      end
       local finish = note.start + note.duration
       local ending = note.is_terminated
         and midi_event.NoteEndEvent(
           0, note.channel, note.note_number, note.release_velocity)
         or midi_event.EndOfTrackEvent(0)
-      table.insert(starts, {tick = note.start, event =
+      table.insert(starts, {tick = note.start, port = note.port, event =
         midi_event.NoteBeginEvent(
           0, note.channel, note.note_number, note.velocity)})
       -- At the same tick notes end before others start, but not before they
       -- have started themselves.
       table.insert(note.duration > 0 and entries or starts,
-        {tick = finish, event = ending})
+        {tick = finish, port = note.port, event = ending})
     end
     for _, entry in ipairs(starts) do table.insert(entries, entry) end
-    return Track.from_absolute(entries)
+    return Track.from_absolute(_restore_routing(_sorted(entries)))
   end,
 
   --- Get the length of the track.
@@ -382,7 +410,7 @@ Track = class 'Track' {
       table.insert(notes, Note(
         on.tick, (off and off.tick or length) - on.tick,
         event.channel, pair.key % 128, event.velocity,
-        off and off.event.velocity or 0, off ~= nil))
+        off and off.event.velocity or 0, off ~= nil, pair.port))
     end
     return notes
   end,
@@ -469,7 +497,10 @@ Track = class 'Track' {
   --- Move the notes of the track towards a grid.
   -- Notes keep their length, but are cut short where they would run into
   -- the next note of the same pitch, and left out where that note starts at
-  -- the same tick. Other events stay in place.
+  -- the same tick. A note that overlaps the next one of the same pitch ends
+  -- no later than that one does, as a note off cannot tell which of them it
+  -- ends. Other events stay in place, but MIDI Port and Channel Prefix
+  -- events are added where moved notes need them.
   -- @function Track:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings: `strength`, how far to move
@@ -487,9 +518,9 @@ Track = class 'Track' {
       return math.floor(tick + (target - tick) * strength + 0.5)
     end
 
-    local entries = _entries(self)
-    local previous = {}
-    for _, pair in ipairs(_pair_notes(entries)) do
+    local entries = _record_routing(_entries(self))
+    local note_pairs = _pair_notes(entries)
+    for _, pair in ipairs(note_pairs) do
       local on, off = pair.on, pair.off
       local original_start = on.tick
       on.tick = snap(original_start)
@@ -505,23 +536,34 @@ Track = class 'Track' {
         end
         pair.original_end = original_end
       end
-      local before = previous[pair.key]
-      if before and before.off and before.original_end <= original_start then
-        before.off.tick = math.min(before.off.tick, on.tick)
-        if before.off.tick == before.on.tick
-            and before.original_end > before.original_start then
-          before.on.is_dropped, before.off.is_dropped = true, true
+      pair.original_start = original_start
+    end
+
+    -- Backwards, as shortening a note can require shortening those before
+    local following, earliest_end = {}, {}
+    for i = #note_pairs, 1, -1 do
+      local pair = note_pairs[i]
+      local on, off, key = pair.on, pair.off, pair.key
+      local after = following[key]
+      if off then
+        if after and pair.original_end <= after.original_start then
+          off.tick = math.min(off.tick, after.on.tick)
+        end
+        off.tick = math.min(off.tick, earliest_end[key] or off.tick)
+        if off.tick == on.tick and pair.original_end > pair.original_start then
+          on.is_dropped, off.is_dropped = true, true
+        else
+          earliest_end[key] = off.tick
         end
       end
-      pair.original_start = original_start
-      previous[pair.key] = pair
+      following[key] = pair
     end
 
     local kept = {}
     for _, entry in ipairs(entries) do
       if not entry.is_dropped then table.insert(kept, entry) end
     end
-    return Track.from_absolute(kept)
+    return Track.from_absolute(_restore_routing(_sorted(kept)))
   end,
 
   --- Multiply the ticks of every event by a factor.
