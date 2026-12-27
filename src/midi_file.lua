@@ -33,6 +33,7 @@ local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
 local measure_map = require 'lua-midi.measure_map'
+local playback_state = require 'lua-midi.playback_state'
 local sysex = require 'lua-midi.sysex'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
@@ -596,9 +597,6 @@ local function _in_playing_order(tracks)
   return entries
 end
 
--- Device numbers that most devices respond to: all, and the default one
-local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
-
 --- Find the messages with which a file resets devices before it plays, and
 -- what it sends before them.
 -- These resets come before the first note on their MIDI port. If there is no
@@ -636,8 +634,7 @@ local function _find_opening(file)
       if (list.has_note or entry.tick <= list.tick)
           and sysex.is_reset(event) then
         is_opening = true
-        is_undone = is_undone or not event.data
-          or IS_COMMON_NUMBER[event.data[2]] ~= nil
+        is_undone = is_undone or playback_state.resets_most(event)
       end
       entry.is_opening, entry.is_undone = is_opening, is_undone
     end
@@ -1342,11 +1339,10 @@ MidiFile = class 'MidiFile' {
   -- has no note there, its settings may be for other files, so only the
   -- resets up to the tick of its first other message there count. The other
   -- files lose the resets they start with, and what they send to the port
-  -- before them, as a reset undoes it; a reset with a device number other
-  -- than 7Fh (all) and 10h (the default) does not count for that. Later
-  -- resets, such as those in the repetitions of a looped file, are only kept
-  -- in the first file and undo the settings of all files, so such a file is
-  -- better not the first one.
+  -- before them if one that resets most devices undoes it. Later resets,
+  -- such as those in the repetitions of a looped file, are only kept in the
+  -- first file and undo the settings of all files, so such a file is better
+  -- not the first one.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
