@@ -287,6 +287,45 @@ local function _new_seam()
   }
 end
 
+--- Divide the first track of a group that has to be moved.
+-- What it tells about the whole group stays in the first track. This is its
+-- tempo and signatures, and all other information without a channel prefix,
+-- or if the track also has channel events, only its names. These are its own
+-- too then, so they are repeated for the channel events that follow them.
+-- @param entries table Array of entries in order, with their routing
+-- @return table Array of the entries that stay
+-- @return table Array of the entries to move
+-- @local
+local function _divide_first(entries)
+  local has_channel = false
+  for _, entry in ipairs(entries) do
+    has_channel = has_channel or entry.event.channel ~= nil
+  end
+
+  local staying, moved = {}, {}
+  local name  -- one that no channel event has followed yet
+  for _, entry in ipairs(entries) do
+    local event = entry.event
+    local class = event.class
+    if IS_SHARED_SETTING[class] or not entry.prefix and _is_information(event)
+        and (not has_channel or class == midi_event.SequenceNameEvent) then
+      table.insert(staying, entry)
+      -- The first name at a tick counts.
+      if class == midi_event.SequenceNameEvent
+          and not (name and name.tick == entry.tick) then
+        name = {tick = entry.tick, event = event}
+      end
+    else
+      if name and event.channel then
+        table.insert(moved, name)
+        name = nil
+      end
+      table.insert(moved, entry)
+    end
+  end
+  return staying, moved
+end
+
 --- Find the packets of system exclusive messages that are split over several
 -- events.
 -- @param entries table Array of entries in order, with their routing
@@ -983,15 +1022,18 @@ Track = class 'Track' {
   -- @return SequenceNameEvent|nil The first one without a MIDI Channel
   --   Prefix, which would make it the name of a channel
   -- @return SequenceNameEvent|nil The first one of all
+  -- @return number|nil The tick of the first one without a prefix
   -- @local
   _find_name = function(self)
     local routing = _new_routing()
     local first
+    local tick = 0
     for _, event in ipairs(self.events) do
       routing:advance(event)
+      tick = tick + event.time_delta
       if event.class == midi_event.SequenceNameEvent then
         first = first or event
-        if not routing.prefix then return event, first end
+        if not routing.prefix then return event, first, tick end
       end
     end
     return nil, first
@@ -1214,9 +1256,10 @@ Track = class 'Track' {
   --- Join groups of tracks that play together.
   -- Simultaneous events are played in the order of the tracks, so what ends
   -- one group must not be in a later track than what starts the next where
-  -- their order matters. Events have to stay with their notes, so the tracks
-  -- of the next group are moved down if needed; see `_new_seam`. Tempo and
-  -- signatures at the end of a group go to the first track.
+  -- their order matters; see `_new_seam`. Events have to stay with their
+  -- notes, so a track of the next group is moved down if needed, and with it
+  -- all that follow; see also `_divide_first`. Tempo and signatures at the
+  -- end of a group go to the first track.
   -- @param parts table Array of {tracks=, length=, settings=}. `length` is
   --   that of the group, and `settings` an optional array of events to add
   --   at its start.
@@ -1238,7 +1281,8 @@ Track = class 'Track' {
         add(1, {tick = offset, event = event})
       end
 
-      local groups, shift = {}, 0
+      local moves = {}  -- the entries to add, and the index of their track
+      local index = 0
       for j, track in ipairs(part.tracks) do
         local entries = _record_routing(_entries(track))
         if not is_last then
@@ -1254,18 +1298,24 @@ Track = class 'Track' {
             end
           end
         end
+        index = index + 1
         for _, entry in ipairs(entries) do
           if entry.tick > 0 then break end
-          shift = math.max(shift, seam:last_before(entry) - j)
+          index = math.max(index, seam:last_before(entry))
         end
-        groups[j] = entries
+        if j == 1 and index > 1 then
+          local staying
+          staying, entries = _divide_first(entries)
+          table.insert(moves, {entries = staying, index = 1})
+        end
+        table.insert(moves, {entries = entries, index = index})
       end
 
       if part.length > 0 then seam = _new_seam() end
       local at_end = {}
-      for j, entries in ipairs(groups) do
-        add(j + shift)
-        for _, entry in ipairs(entries) do
+      for _, move in ipairs(moves) do
+        add(move.index)
+        for _, entry in ipairs(move.entries) do
           local event = entry.event
           local class = event.class
           local is_at_end = entry.tick == part.length and not is_last
@@ -1276,19 +1326,16 @@ Track = class 'Track' {
                 or class == midi_event.SMPTEOffsetEvent) then
             -- The former are added again below where they are needed, and
             -- the latter are only allowed at the start.
-          elseif IS_SHARED_SETTING[class] then
-            -- The first track is where tempo and signatures belong.
-            if is_at_end and j > 1 then
-              table.insert(at_end, entry)
-            else
-              add(j, entry)
-            end
+          elseif IS_SHARED_SETTING[class] and is_at_end and move.index > 1
+          then
+            -- Those of the next group follow in the first track.
+            table.insert(at_end, entry)
           else
             if is_at_end and not midi_event.MetaEvent:__isinstance(event)
             then
-              seam:add(entry, j + shift)
+              seam:add(entry, move.index)
             end
-            add(j + shift, entry)
+            add(move.index, entry)
           end
         end
       end
@@ -1566,10 +1613,12 @@ Track = class 'Track' {
   --     repeated there: tempo, time and key signature, track and instrument
   --     name, and for each channel the program with its bank, controllers,
   --     parameters (RPN and NRPN), pitch bend and channel pressure. System
-  --     exclusive messages are not repeated. Of several track names at one
-  --     tick the first is repeated, see `get_name`. Names are repeated for
-  --     each MIDI Channel Prefix. The last prefix also applies to later text
-  --     if no channel event lies between them.
+  --     messages are not repeated, but one that resets most devices (see
+  --     `sysex.is_reset`), also right at the start, undoes what was set
+  --     before it for the channels of its MIDI port. Of several track names
+  --     at one tick the first is repeated, see `get_name`. Names are repeated
+  --     for each MIDI Channel Prefix. The last prefix also applies to later
+  --     text if no channel event lies between them.
   -- @return Track A new track
   slice = function(self, start, finish, options)
     return Track._slice_together({self}, start, finish, options)[1]

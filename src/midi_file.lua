@@ -33,6 +33,7 @@ local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
 local measure_map = require 'lua-midi.measure_map'
+local playback_state = require 'lua-midi.playback_state'
 local sysex = require 'lua-midi.sysex'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
@@ -596,9 +597,6 @@ local function _in_playing_order(tracks)
   return entries
 end
 
--- Device numbers that most devices respond to: all, and the default one
-local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
-
 --- Find the messages with which a file resets devices before it plays, and
 -- what it sends before them.
 -- These resets come before the first note on their MIDI port. If there is no
@@ -636,8 +634,7 @@ local function _find_opening(file)
       if (list.has_note or entry.tick <= list.tick)
           and sysex.is_reset(event) then
         is_opening = true
-        is_undone = is_undone or not event.data
-          or IS_COMMON_NUMBER[event.data[2]] ~= nil
+        is_undone = is_undone or playback_state.resets_most(event)
       end
       entry.is_opening, entry.is_undone = is_opening, is_undone
     end
@@ -1287,11 +1284,19 @@ MidiFile = class 'MidiFile' {
   --- Join files so that each starts where the one before ends.
   -- The first tracks of all files make up the first track of the result, and
   -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
-  -- signature. A file has to be finished before the next one starts, and
-  -- simultaneous events are played in the order of the tracks. So if, for
-  -- example, a file starts with a note that just ended in a later track, its
-  -- tracks are moved down, which can add a track for each file. Tempo and
-  -- signatures at the end of a file go to the first track.
+  -- signature, and its title, which is the name of its first track. A file
+  -- with no title at its start is given an empty one, unless its length is 0,
+  -- if that of a file before would still apply.
+  --
+  -- A file has to be finished before the next one starts, and simultaneous
+  -- events are played in the order of the tracks. So if, for example, a file
+  -- starts with a note that just ended in a later track, the track of that
+  -- note is moved down with all that follow, which can add a track for each
+  -- file. If the first track of a file is moved, what describes the file
+  -- stays in the first track of the result: its tempo and signatures, its
+  -- names, which are repeated for its notes, and if it has no channel events,
+  -- all other meta events without a MIDI Channel Prefix. Tempo and signatures
+  -- at the end of a file go there too.
   --
   -- The result has the time division of the first file, to which the ticks of
   -- the others are rounded, and format 0 if all of the files do, otherwise
@@ -1313,12 +1318,20 @@ MidiFile = class 'MidiFile' {
     end
 
     local parts = {}
+    local is_titled = false  -- whether the title of a file before still applies
     for i, file in ipairs(converted) do
-      parts[i] = {
-        tracks = file.tracks,
-        length = file:get_length(),
-        settings = i > 1 and _settings_after(file, converted[i - 1]) or nil,
-      }
+      local length = file:get_length()
+      local settings = i > 1 and _settings_after(file, converted[i - 1]) or {}
+      local first = file.tracks[1] or midi_track.Track()
+      local title, _, tick = first:_find_name()
+      -- An empty title in a file of length 0 would come before that of the
+      -- next file, and the first one at a tick counts.
+      if is_titled and length > 0 and not (title and tick == 0) then
+        table.insert(settings, midi_event.SequenceNameEvent(0, ''))
+        is_titled = false
+      end
+      is_titled = is_titled or title ~= nil
+      parts[i] = {tracks = file.tracks, length = length, settings = settings}
     end
     local tracks = midi_track.Track._join(parts)
     return files[1]:_with_tracks(format, tracks)
@@ -1347,11 +1360,10 @@ MidiFile = class 'MidiFile' {
   -- has no note there, its settings may be for other files, so only the
   -- resets up to the tick of its first other message there count. The other
   -- files lose the resets they start with, and what they send to the port
-  -- before them, as a reset undoes it; a reset with a device number other
-  -- than 7Fh (all) and 10h (the default) does not count for that. Later
-  -- resets, such as those in the repetitions of a looped file, are only kept
-  -- in the first file and undo the settings of all files, so such a file is
-  -- better not the first one.
+  -- before them if one that resets most devices undoes it. Later resets,
+  -- such as those in the repetitions of a looped file, are only kept in the
+  -- first file and undo the settings of all files, so such a file is better
+  -- not the first one.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
