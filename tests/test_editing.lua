@@ -97,6 +97,75 @@ describe('Tempo map', function()
   end)
 end)
 
+describe('Signature maps', function()
+  local function time(time_delta, numerator, denominator)
+    return event.TimeSignatureEvent(time_delta,
+      {numerator = numerator, denominator = denominator})
+  end
+  local function key(time_delta, sharps_flats, is_minor)
+    return event.KeySignatureEvent(time_delta,
+      {sharps_flats = sharps_flats, is_minor = is_minor})
+  end
+
+  -- 'tick:numerator/denominator' for each change
+  local function changes(map)
+    local parts = {}
+    for i, change in ipairs(map.changes) do
+      parts[i] = string.format('%d:%d/%d', change.tick,
+        change.event.numerator, change.event.denominator)
+    end
+    return table.concat(parts, ' ')
+  end
+
+  it('should start with 4/4 and C major', function()
+    local file = MidiFile{tracks = {Track{time(10, 3, 4), key(0, -2, true)}}}
+    expect(file:get_time_signature_map():get(9) == time(0, 4, 4))
+      .to.be_true()
+    expect(file:get_key_signature_map():get(9) == key(0, 0, false))
+      .to.be_true()
+    expect(MidiFile():get_time_signature_map():get(5) == time(0, 4, 4))
+      .to.be_true()
+  end)
+
+  it('should find the signature in effect', function()
+    local file = MidiFile{tracks = {
+      Track{time(0, 3, 4), time(30, 6, 8), key(5, 1), time(5, 2, 2)},
+      Track{on(0, 0, 60, 1), time(20, 5, 4), time(10, 7, 8)},
+    }}
+    local map = file:get_time_signature_map()
+    expect(changes(map)).to.be_equal_to('0:3/4 20:5/4 30:7/8 40:2/2')
+    for tick, numerator in pairs{
+      [0] = 3, [19] = 3, [20] = 5, [29.5] = 5, [30] = 7, [39] = 7, [40] = 2,
+      [1000] = 2,
+    } do
+      expect(map:get(tick).numerator).to.be_equal_to(numerator)
+    end
+    local keys = file:get_key_signature_map()
+    expect(keys:get(34).sharps_flats).to.be_equal_to(0)
+    expect(keys:get(35).sharps_flats).to.be_equal_to(1)
+  end)
+
+  it('should not follow later changes to the file', function()
+    local signature = time(0, 3, 4)
+    local map = MidiFile{tracks = {Track{signature}}}:get_time_signature_map()
+    signature:set_time_signature(5, 4)
+    expect(map:get(0).numerator).to.be_equal_to(3)
+  end)
+
+  it('should treat the patterns of format 2 separately', function()
+    local file = MidiFile{format = 2, tracks = {
+      Track{time(0, 3, 4)}, Track{key(0, 2)}}}
+    expect(file:get_time_signature_map(1):get(0).numerator)
+      .to.be_equal_to(3)
+    expect(file:get_time_signature_map(2):get(0).numerator)
+      .to.be_equal_to(4)
+    expect(file:get_key_signature_map(2):get(0).sharps_flats)
+      .to.be_equal_to(2)
+    expect(pcall(file.get_time_signature_map, file)).to.be_false()
+    expect(pcall(file.get_key_signature_map, file, 3)).to.be_false()
+  end)
+end)
+
 describe('Notes', function()
   it('should pair events by channel and number, oldest first', function()
     local track = Track{
