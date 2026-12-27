@@ -725,6 +725,11 @@ local function _settings_after(file, previous)
   return settings
 end
 
+-- Ticks per quarter note of a file that is given no other time division, the
+-- same as in many other programs. The parts of a quarter note down to 128th
+-- notes, triplets and quintuplets all take a whole number of them.
+local DEFAULT_TICKS = 480
+
 --- MidiFile class for reading and writing Standard MIDI Files (SMF).
 -- @type MidiFile
 -- @field format number Format type (0, 1, or 2)
@@ -737,7 +742,7 @@ MidiFile = class 'MidiFile' {
   -- @function MidiFile:__init
   -- @param args_or_format number|table Either the format
   --   number (0, 1, or 2), or a table with keys
-  -- @param ticks number Number of ticks per quarter note (default 92)
+  -- @param ticks number Number of ticks per quarter note (default 480)
   -- @param tracks List|table Array of Track objects (default empty). A List
   --   is used as it is, and any other array is copied into one.
   -- @return MidiFile A new MidiFile instance
@@ -753,7 +758,7 @@ MidiFile = class 'MidiFile' {
       tracks = args_or_format.tracks
     end
     self.format = format or 1
-    self.ticks = ticks or 92
+    self.ticks = ticks or DEFAULT_TICKS
     self.tracks = midi_track.Track._to_list(tracks, 'Tracks')
     if not SmpteDivision:__isinstance(self.ticks) then
       validation.assert_ticks(self.ticks)
