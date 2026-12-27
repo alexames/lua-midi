@@ -221,4 +221,120 @@ describe('MidiFileEqualityTests', function()
   end)
 end)
 
+describe('Playback events', function()
+  local tempo, port = event.SetTempoEvent, event.PortChannelPrefixEvent
+
+  local function expect_events(file, pattern, expected)
+    local i = 0
+    for seconds, played, tick, track, on_port in file:playback_events(pattern)
+    do
+      i = i + 1
+      expect(math.abs(seconds - expected[i][1]) < 1e-9).to.be_true()
+      expect(tostring(played)).to.be_equal_to(tostring(expected[i][2]))
+      expect(tick).to.be_equal_to(expected[i][3])
+      expect(track).to.be_equal_to(expected[i][4])
+      expect(on_port).to.be_equal_to(expected[i][5])
+    end
+    expect(i).to.be_equal_to(#expected)
+  end
+
+  local function tracks()
+    return {
+      Track{tempo(0, 500000), tempo(100, 1000000), EndOfTrackEvent(100)},
+      Track{NoteBeginEvent(0, 0, 60, 1), NoteEndEvent(100, 0, 60, 0)},
+      Track{
+        port(0, 1), NoteBeginEvent(50, 1, 62, 1), port(50, 2),
+        NoteEndEvent(0, 1, 62, 0), EndOfTrackEvent(100),
+      },
+    }
+  end
+
+  it('should be in the order of ticks and tracks', function()
+    local file = MidiFile{ticks = 100, tracks = tracks()}
+    local expected = {
+      {0, tempo(0, 500000), 0, 1, 0},
+      {0, NoteBeginEvent(0, 0, 60, 1), 0, 2, 0},
+      {0, port(0, 1), 0, 3, 1},
+      {0.25, NoteBeginEvent(50, 1, 62, 1), 50, 3, 1},
+      {0.5, tempo(100, 1000000), 100, 1, 0},
+      {0.5, NoteEndEvent(100, 0, 60, 0), 100, 2, 0},
+      {0.5, port(50, 2), 100, 3, 2},
+      {0.5, NoteEndEvent(0, 1, 62, 0), 100, 3, 2},
+      {1.5, EndOfTrackEvent(100), 200, 1, 0},
+      {1.5, EndOfTrackEvent(100), 200, 3, 2},
+    }
+    expect_events(file, nil, expected)
+    expect_events(file, 2, expected)  -- there are no patterns
+    local _, first = file:playback_events()()
+    expect(rawequal(first, file.tracks[1].events[1])).to.be_true()
+  end)
+
+  it('should give what a track has at a tick before the next one', function()
+    local first, second = Track{}, Track{NoteBeginEvent(0, 1, 60, 1)}
+    local expected = {}
+    for i = 1, 20 do
+      first.events[i] = NoteBeginEvent(0, 0, i, 1)
+      expected[i] = {0, first.events[i], 0, 1, 0}
+    end
+    expected[21] = {0, second.events[1], 0, 2, 0}
+    expect_events(MidiFile{tracks = {first, second}}, nil, expected)
+  end)
+
+  it('should have the port of their own track', function()
+    local note = NoteBeginEvent(0, 0, 60, 1)
+    local file = MidiFile{tracks = {
+      Track{port(0, 1), port(0, {}), note}, Track{note}, Track{port(0, {})}}}
+    expect_events(file, nil, {
+      {0, port(0, 1), 0, 1, 1}, {0, port(0, {}), 0, 1, 1}, {0, note, 0, 1, 1},
+      {0, note, 0, 2, 0}, {0, port(0, {}), 0, 3, 0},
+    })
+  end)
+
+  it('should be those of one pattern in format 2', function()
+    local file = MidiFile{format = 2, ticks = 100, tracks = tracks()}
+    file.tracks[1].events[1].tempo = 250000  -- of another pattern
+    expect_events(file, 2, {
+      {0, NoteBeginEvent(0, 0, 60, 1), 0, 2, 0},
+      {0.5, NoteEndEvent(100, 0, 60, 0), 100, 2, 0},
+    })
+    for track = 1, 3 do
+      -- Lists count negative indexes from their end.
+      for _, pattern in ipairs{track, track - 4} do
+        local _, _, _, index = file:playback_events(pattern)()
+        expect(index).to.be_equal_to(track)
+      end
+    end
+    expect(pcall(file.playback_events, file)).to.be_false()
+    expect(pcall(file.playback_events, file, 4)).to.be_false()
+  end)
+
+  it('should follow SMPTE time division', function()
+    local file = MidiFile{tracks = tracks()}
+    file:set_smpte_timing(25, 4)
+    local last
+    for seconds in file:playback_events() do last = seconds end
+    expect(last).to.be_equal_to(2)
+  end)
+
+  it('should not follow changes to the tracks', function()
+    local file = MidiFile{ticks = 100, tracks = tracks()}
+    local times = {}
+    for seconds, _, _, track in file:playback_events() do
+      table.insert(times, string.format('%.2f', seconds))
+      table.remove(file.tracks[track].events)
+      file.tracks:insert(Track{tempo(0, 1)})
+    end
+    expect(table.concat(times, ' ')).to.be_equal_to(
+      '0.00 0.00 0.00 0.25 0.50 0.50 0.50 0.50 1.50 1.50')
+  end)
+
+  it('should end', function()
+    for _, file in ipairs{MidiFile(), MidiFile{tracks = tracks()}} do
+      local next_event = file:playback_events()
+      while next_event() do end
+      expect(next_event()).to.be_nil()
+    end
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)
