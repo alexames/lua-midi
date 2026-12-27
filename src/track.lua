@@ -127,6 +127,34 @@ local function _record_routing(entries)
   return entries
 end
 
+--- Put entries that have no channel prefix ahead of those that do.
+-- Only a channel event ends a prefix, so an entry without one must not
+-- follow an entry with one until then. The entries of a tick between two
+-- channel events are reordered; the order of either kind is kept.
+-- @param entries table Array of entries in order
+-- @return table A new array of the same entries
+-- @local
+local function _unprefixed_first(entries)
+  local ordered, held = {}, {}
+  local tick
+  local function release()
+    for _, entry in ipairs(held) do table.insert(ordered, entry) end
+    held = {}
+  end
+  for _, entry in ipairs(entries) do
+    if entry.tick ~= tick or entry.event.channel then release() end
+    tick = entry.tick
+    if entry.prefix or entry.event.class == midi_event.PrefixAssignmentEvent
+    then
+      table.insert(held, entry)
+    else
+      table.insert(ordered, entry)
+    end
+  end
+  release()
+  return ordered
+end
+
 --- Add the MIDI Port and Channel Prefix events that entries need to keep
 -- their recorded routing in a new order.
 -- @param entries table Array of entries in order
@@ -139,7 +167,7 @@ local function _restore_routing(entries)
     table.insert(restored, {tick = tick, event = event})
     routing:advance(event)
   end
-  for _, entry in ipairs(entries) do
+  for _, entry in ipairs(_unprefixed_first(entries)) do
     if entry.port and entry.port ~= (routing.port or 0) then
       add(entry.tick, midi_event.PortChannelPrefixEvent(0, {entry.port}))
     end
@@ -356,16 +384,28 @@ Track = class 'Track' {
 
   --- Merge tracks into one, keeping every event at its absolute tick.
   -- MIDI Port and Channel Prefix events are added where events of tracks
-  -- that differ in them are interleaved.
+  -- that differ in them are interleaved. A prefix lasts until the next
+  -- channel event, so text without one is put before text of the same tick
+  -- that has one. It still gets the prefix of text at an earlier tick if no
+  -- channel event lies between them.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
     local merged = {}
     for _, track in ipairs(tracks) do
       for _, entry in ipairs(_record_routing(_entries(track))) do
-        table.insert(merged, entry)
+        -- Prefix events are added again below where they are needed.
+        if entry.event.class ~= midi_event.PrefixAssignmentEvent then
+          table.insert(merged, entry)
+        end
       end
     end
+    local length = 0
+    for _, track in ipairs(tracks) do
+      length = math.max(length, track:get_length())
+    end
+    table.insert(merged,
+      {tick = length, event = midi_event.EndOfTrackEvent(0)})
     return Track.from_absolute(_restore_routing(_sorted(merged)))
   end,
 
