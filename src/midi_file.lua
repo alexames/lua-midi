@@ -32,6 +32,7 @@ local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
 local measure_map = require 'lua-midi.measure_map'
+local sysex = require 'lua-midi.sysex'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
 local validation = require 'lua-midi.validation'
@@ -432,6 +433,13 @@ local function _recover_tracks(data, tracks_count, options, warnings)
       'Expected %d tracks, found %d', tracks_count, #tracks))
   end
   return tracks
+end
+
+-- Get the class of an event. That of a plain meta event is the one it gets
+-- when it is written and read again.
+local function _class_of(event)
+  return event.class == midi_event.MetaEvent
+    and midi_event.MetaEvent.types[event.meta_command] or event.class
 end
 
 -- Events that apply to a whole file, whatever track they are in
@@ -876,11 +884,7 @@ MidiFile = class 'MidiFile' {
         has_tempo = not self:is_format_2()
       end
       for tick, event in track:absolute_events() do
-        -- A plain meta event of that type would become one when written.
-        local is_tempo = event.class == midi_event.SetTempoEvent
-          or event.class == midi_event.MetaEvent
-            and event.meta_command == midi_event.SetTempoEvent.meta_command
-        if not is_tempo then
+        if _class_of(event) ~= midi_event.SetTempoEvent then
           table.insert(entries, {tick = tick, event = event})
         end
       end
@@ -952,8 +956,7 @@ MidiFile = class 'MidiFile' {
   -- @param ticks number Number of ticks to add, a whole number from 0
   -- @return MidiFile A new MIDI file
   -- @usage
-  -- -- Start with an empty measure
-  -- local later = song:shift(song:get_measure_map():position_to_tick(2, 1))
+  -- local later = song:shift(song.ticks)  -- by a quarter note
   shift = function(self, ticks)
     return self:_map_tracks(function(track) return track:shift(ticks) end)
   end,
@@ -1006,8 +1009,9 @@ MidiFile = class 'MidiFile' {
   -- tracks are moved down, which can add a track for each file. Tempo and
   -- signatures at the end of a file go to the first track.
   --
-  -- The result has the time division of the first file, and format 0 if all
-  -- of the files do, otherwise format 1.
+  -- The result has the time division of the first file, to which the ticks of
+  -- the others are rounded, and format 0 if all of the files do, otherwise
+  -- format 1.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
@@ -1041,7 +1045,10 @@ MidiFile = class 'MidiFile' {
   -- the same time and are aligned by their quarter notes: the time division,
   -- tempo, time and key signatures of the first file apply to all of them.
   -- Those of the others are left out, as are their sequence number and SMPTE
-  -- offset.
+  -- offset, and messages that reset the device (see `sysex.is_reset`), as
+  -- these would undo the programs of the files before. The ticks of the
+  -- others are rounded to the first time division, so the file with the finest
+  -- one should be the first.
   --
   -- Files that use the same channels of a MIDI port share the programs,
   -- controllers and notes of these channels.
@@ -1056,7 +1063,8 @@ MidiFile = class 'MidiFile' {
     for i, file in ipairs(_with_same_division(files)) do
       for _, track in ipairs(file.tracks) do
         tracks:insert(i == 1 and track:clone() or track:filter(function(event)
-          return not IS_FILE_SETTING[event.class]
+          return not IS_FILE_SETTING[_class_of(event)]
+            and not sysex.is_reset(event)
         end))
       end
     end

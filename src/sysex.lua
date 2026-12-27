@@ -1,7 +1,8 @@
 --- MIDI System Exclusive Module.
--- Builds common system exclusive messages. Each function takes a delta time
--- in ticks (default 0). The General MIDI and master volume messages address
--- all devices, the GS and XG resets those with the default device number.
+-- Builds common system exclusive messages. Each of these functions takes a
+-- delta time in ticks (default 0). The General MIDI and master volume messages
+-- address all devices, the GS and XG resets those with the default device
+-- number.
 --
 -- @module lua-midi.sysex
 -- @copyright 2026 Alexander Ames
@@ -60,6 +61,39 @@ end
 function xg_reset(time_delta)
   return event.SystemExclusiveEvent(time_delta or 0,
     {0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00})
+end
+
+-- The data of messages that reset a device, whose number is the second byte
+local RESETS = {
+  gm_reset().data, gm_off().data, gm2_reset().data,
+  gs_reset().data, xg_reset().data,
+  -- Mode 1 and mode 2 of the Roland SC-88
+  {0x41, 0x10, 0x42, 0x12, 0x00, 0x00, 0x7F, 0x00, 0x01},
+  {0x41, 0x10, 0x42, 0x12, 0x00, 0x00, 0x7F, 0x01, 0x00},
+  -- All parameters of an XG device
+  {0x43, 0x10, 0x4C, 0x00, 0x00, 0x7F, 0x00},
+}
+
+--- Tell whether an event is a message that resets a device.
+-- This is true for the General MIDI, GS and XG messages above, the one that
+-- sets the mode of a Roland SC-88, and the one that resets the parameters of
+-- an XG device, each with any device number.
+-- @param message Event Any event
+-- @return boolean True if it is such a message
+function is_reset(message)
+  if message.class ~= event.SystemExclusiveEvent
+      or not message.is_terminated then
+    return false
+  end
+  local data = message.data
+  for _, reset in ipairs(RESETS) do
+    local is_same = #data == #reset
+    for i, byte in ipairs(reset) do
+      is_same = is_same and (i == 2 or data[i] == byte)
+    end
+    if is_same then return true end
+  end
+  return false
 end
 
 --- Build the message that sets the volume of the whole device.

@@ -159,6 +159,42 @@ describe('Common system exclusive messages', function()
     expect(midi.sysex.gm_reset(5).time_delta).to.be_equal_to(5)
     expect(pcall(midi.sysex.master_volume, 0, 16384)).to.be_false()
   end)
+
+  it('should be known as resets if they are', function()
+    local sysex = midi.sysex
+    local function message(data, is_terminated)
+      return midi.event.SystemExclusiveEvent(5, data, is_terminated)
+    end
+    for _, data in ipairs{
+      sysex.gm_reset().data, sysex.gm_off().data, sysex.gm2_reset().data,
+      sysex.gs_reset().data, sysex.xg_reset().data,
+      {0x41, 0x10, 0x42, 0x12, 0x00, 0x00, 0x7F, 0x00, 0x01},
+      {0x41, 0x10, 0x42, 0x12, 0x00, 0x00, 0x7F, 0x01, 0x00},
+      {0x43, 0x10, 0x4C, 0x00, 0x00, 0x7F, 0x00},
+    } do
+      expect(sysex.is_reset(message(data))).to.be_true()
+      expect(sysex.is_reset(message(data, false))).to.be_false()
+      for i = 1, #data do
+        local other = message(data)
+        other.data[i] = 0x55
+        -- The second byte is the number of the device.
+        expect(sysex.is_reset(other)).to.be_equal_to(i == 2)
+      end
+      local longer = message(data)
+      table.insert(longer.data, 0)
+      expect(sysex.is_reset(longer)).to.be_false()
+      local shorter = message(data)
+      table.remove(shorter.data)
+      expect(sysex.is_reset(shorter)).to.be_false()
+    end
+    expect(sysex.is_reset(sysex.master_volume(0, 0))).to.be_false()
+    expect(sysex.is_reset(message{})).to.be_false()
+    expect(sysex.is_reset(midi.event.SystemResetEvent(0))).to.be_false()
+    expect(sysex.is_reset(midi.event.EscapeEvent(0, sysex.gm_reset().data)))
+      .to.be_false()
+    expect(sysex.is_reset(midi.event.NoteEndEvent(0, 0, 60, 0)))
+      .to.be_false()
+  end)
 end)
 
 describe('MPE configuration', function()

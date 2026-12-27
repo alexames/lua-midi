@@ -338,6 +338,31 @@ describe('Shifting', function()
     expect(track:shift(0) == track).to.be_true()
   end)
 
+  it('should tell what is sent from what describes the track', function()
+    local sysex = event.SystemExclusiveEvent(0, {1})
+    for _, sent in ipairs{
+      sysex, event.EscapeEvent(0, {1}), event.TimingClockEvent(0),
+      on(0, 0, 60, 1), program(0, 0, 5),
+    } do
+      -- The port only applies to what follows.
+      local moved = sent:clone()
+      moved.time_delta = 9
+      expect_track(Track{sent, port(0, 1), text(0, 'a')}:shift(9),
+        Track{text(0, 'a'), moved, port(0, 1), END(0)})
+    end
+    for _, described in ipairs{
+      event.KeySignatureEvent(0), event.CopyrightEvent(0, 'c'),
+      event.TrackInstrumentNameEvent(0, 'd'), event.ProgramNameEvent(0, 'e'),
+      event.DeviceNameEvent(0, 'f'), event.SequencerSpecificEvent(0, {1}),
+      event.MetaEvent(0, {1}, 0x60),
+    } do
+      sysex.time_delta = 9
+      expect_track(
+        Track{event.SystemExclusiveEvent(0, {1}), described}:shift(9),
+        Track{described, sysex, END(0)})
+    end
+  end)
+
   it('should move what belongs to a place in the music', function()
     for _, placed in ipairs{
       event.MarkerEvent, event.LyricEvent, event.CueEvent} do
@@ -349,10 +374,12 @@ describe('Shifting', function()
   it('should keep channel prefixes with their text', function()
     expect_track(Track{
       prefix(0, 3), name(0, 'Bass'), program(0, 3, 5), name(0, 'All'),
-      prefix(0, 4), text(0, 'a'), on(1, 4, 60, 1), END(0),
+      prefix(0, 4), text(0, 'a'), event.SequencerSpecificEvent(0, {1}),
+      on(1, 4, 60, 1), END(0),
     }:shift(9), Track{
       name(0, 'All'), prefix(9, 3), name(0, 'Bass'), program(0, 3, 5),
-      prefix(0, 4), text(0, 'a'), on(1, 4, 60, 1), END(0),
+      prefix(0, 4), text(0, 'a'), event.SequencerSpecificEvent(0, {1}),
+      on(1, 4, 60, 1), END(0),
     })
   end)
 
@@ -388,10 +415,20 @@ describe('Editing whole files', function()
       Track{on(200, 0, 60, 1), off(100, 0, 60, 0), END(0)},
     }}).to.be_true()
     expect(later:get_duration()).to.be_equal_to(file:get_duration() + 1)
+    -- Every pattern of a format 2 file starts later.
+    file.format = 2
+    later.format = 2
+    expect(file:shift(200) == later).to.be_true()
   end)
 
   it('should scale the ticks of all tracks', function()
     local file = song()
+    local faster = file:scale_ticks(0.5)
+    expect(file == song()).to.be_true()
+    expect(faster == MidiFile{ticks = 100, tracks = {
+      Track{tempo(0, 500000), tempo(50, 1000000), END(50)},
+      Track{on(0, 0, 60, 1), off(50, 0, 60, 0), END(0)},
+    }}).to.be_true()
     file:set_smpte_timing(25, 4)
     local slower = file:scale_ticks(2.5)
     expect(slower == MidiFile{ticks = midi.SmpteDivision(25, 4), tracks = {
@@ -430,10 +467,44 @@ describe('Playing files together', function()
     expect(first == copies[1]).to.be_true()
   end)
 
+  it('should keep the other events of the later files', function()
+    local sysex = midi.sysex
+    local first = file(0, 100, Track{
+      sysex.gm_reset(), tempo(0, 1), on(0, 0, 60, 1), off(9, 0, 60, 0), END(0)})
+    local meta = event.MetaEvent
+    local second = file(0, 100, Track{
+      event.SetSequenceNumberEvent(0, 2), sysex.gm_reset(), port(0, 1),
+      -- Plain meta events of these types are settings of the file too.
+      meta(0, {1, 2, 3}, 0x51), meta(0, {4, 2, 24, 8}, 0x58),
+      meta(0, {0, 0}, 0x59), meta(0, {0, 1}, 0x00),
+      meta(0, {0, 0, 0, 0, 0}, 0x54), meta(0, {1}, 0x60),
+      prefix(0, 3), name(0, 'Bass'), sysex.master_volume(0, 5),
+      event.MarkerEvent(0, 'A'), event.ProgramChangeEvent(0, 3, 32),
+      tempo(5, 4), sysex.gs_reset(1), on(1, 3, 40, 1), off(5, 3, 40, 0),
+      END(2)})
+    local expected = {first.tracks[1], Track{
+      port(0, 1), meta(0, {1}, 0x60), prefix(0, 3), name(0, 'Bass'),
+      sysex.master_volume(0, 5), event.MarkerEvent(0, 'A'),
+      event.ProgramChangeEvent(0, 3, 32), on(7, 3, 40, 1), off(5, 3, 40, 0),
+      END(2)}}
+    local merged = MidiFile.merge{first, second}
+    expect(#merged.tracks).to.be_equal_to(2)
+    expect_track(merged.tracks[1], expected[1])
+    expect_track(merged.tracks[2], expected[2])
+  end)
+
   it('should have format 1 for any number of files', function()
     local one = file(0, 100, Track{END(5)})
     expect(MidiFile.merge{one} == file(1, 100, Track{END(5)})).to.be_true()
-    expect(#MidiFile.merge{one, one, one}.tracks).to.be_equal_to(3)
+    local names = {}
+    for _, track in ipairs(MidiFile.merge{
+      file(1, 100, Track{name(0, 'a')}, Track{name(0, 'b')}),
+      file(0, 100, Track{name(0, 'c')}),
+      file(1, 100, Track{name(0, 'd')}, Track{name(0, 'e')}),
+    }.tracks) do
+      table.insert(names, track.events[1]:get_text())
+    end
+    expect(table.concat(names)).to.be_equal_to('abcde')
     expect(#MidiFile.merge{MidiFile(), one}.tracks).to.be_equal_to(1)
     expect(pcall(MidiFile.merge, {})).to.be_false()
   end)
@@ -447,12 +518,40 @@ describe('Playing files together', function()
       expect(pcall(MidiFile.merge, {one, other})).to.be_false()
       expect(pcall(MidiFile.merge, {other, one})).to.be_false()
     end
+    local film = file(1, division(25, 4), Track{END(5)})
     local merged = MidiFile.merge{
-      file(1, division(25, 4), Track{END(5)}),
-      file(1, division(25, 4), Track{END(6)})}
+      film, file(1, division(25, 4), Track{END(6)})}
     expect(merged.ticks == division(25, 4)).to.be_true()
+    merged.ticks.ticks_per_frame = 5
+    expect(film.ticks == division(25, 4)).to.be_true()
+    merged.ticks.ticks_per_frame = 4
     expect(pcall(MidiFile.merge, {
       merged, file(1, division(25, 8), Track{END(5)})})).to.be_false()
+  end)
+
+  it('should be told where files were combined that do not fit', function()
+    local one = file(1, 100, Track{END(5)})
+    for _, files in ipairs{
+      {}, {one, file(2, 100, Track{END(5)})},
+      {one, file(1, midi.SmpteDivision(25, 4), Track{END(5)})},
+    } do
+      for _, combine in ipairs{MidiFile.merge, MidiFile.concatenate} do
+        local _, message = pcall(function() combine(files); return true end)
+        expect(message:match('^[^:]*:?[^:]*test_track_editing%.lua:%d+: '))
+          .to.be_truthy()
+      end
+    end
+  end)
+
+  it('should leave the array of files alone', function()
+    local one, two = file(1, 100, Track{END(5)}), file(0, 50, Track{END(5)})
+    for _, combine in ipairs{MidiFile.merge, MidiFile.concatenate} do
+      local files = {one, two}
+      combine(files)
+      expect(#files).to.be_equal_to(2)
+      expect(rawequal(files[1], one) and rawequal(files[2], two)).to.be_true()
+      expect(two == file(0, 50, Track{END(5)})).to.be_true()
+    end
   end)
 end)
 
