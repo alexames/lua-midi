@@ -1189,10 +1189,10 @@ Track = class 'Track' {
   --     repeated there: tempo, time and key signature, track and instrument
   --     name, and for each channel the program with its bank, controllers,
   --     parameters (RPN and NRPN), pitch bend and channel pressure. System
-  --     exclusive messages are not repeated. Of several track names the first
-  --     is repeated, see `get_name`. Names are repeated for each MIDI Channel
-  --     Prefix. The last prefix also applies to later text if no channel
-  --     event lies between them.
+  --     exclusive messages are not repeated. Of several track names at one
+  --     tick the first is repeated, see `get_name`. Names are repeated for
+  --     each MIDI Channel Prefix. The last prefix also applies to later text
+  --     if no channel event lies between them.
   -- @return Track A new track
   slice = function(self, start, finish, options)
     return Track._slice_together({self}, start, finish, options)[1]

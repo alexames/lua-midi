@@ -170,6 +170,7 @@ describe('Track names', function()
   local name = event.SequenceNameEvent
   local prefix = event.PrefixAssignmentEvent
   local note = event.NoteBeginEvent(0, 3, 60, 100)
+  local END = event.EndOfTrackEvent
 
   it('should be read from the first name', function()
     expect(Track():get_name()).to.be_nil()
@@ -200,19 +201,54 @@ describe('Track names', function()
     local track = Track{
       name(0, 'Song'), name(0, 'by me'), prefix(0, 3), name(0, 'Bass'),
       name(0, 'Slap'), note, name(9, 'Coda'), event.TextEvent(9, 'end')}
-    for _, start in ipairs{1, 9, 10} do
-      expect(track:slice(start):get_name()).to.be_equal_to('Song')
+    for start, expected in pairs{'Song', [8] = 'Song', [9] = 'Coda',
+        [10] = 'Coda'} do
+      expect(track:slice(start):get_name()).to.be_equal_to(expected)
     end
-    local END = event.EndOfTrackEvent
-    expect(track:slice(10) == Track{
+    expect(track:slice(8) == Track{
       name(0, 'Song'), prefix(0, 3), name(0, 'Bass'), note,
-      event.TextEvent(8, 'end'), END(0)}).to.be_true()
+      name(1, 'Coda'), event.TextEvent(9, 'end'), END(0)}).to.be_true()
     track:set_name('My Song')
-    expect(track:slice(10):get_name()).to.be_equal_to('My Song')
-    -- Instruments can change.
-    local instrument = event.TrackInstrumentNameEvent
-    expect(Track{instrument(0, 'a'), instrument(1, 'b')}:slice(5)
-      == Track{instrument(0, 'b'), END(0)}).to.be_true()
+    expect(track:slice(8):get_name()).to.be_equal_to('My Song')
+  end)
+
+  it('should be repeated in the parts of a file', function()
+    local text, instrument = event.TextEvent, event.TrackInstrumentNameEvent
+    local part = midi.MidiFile{ticks = 96, tracks = {
+      Track{name(5, 'Song'), instrument(0, 'a'), instrument(0, 'b'),
+        text(20, '')},
+      Track{prefix(0, 3), name(0, 'Bass'), prefix(0, 4), name(0, 'Lead'),
+        prefix(0, 3), name(0, 'Slap'), text(25, '')},
+      Track{name(5, 'Drums'), text(20, '')},
+      -- Those at the start replace earlier ones.
+      Track{name(5, 'a'), instrument(0, 'b'), name(5, 'Coda'),
+        instrument(0, 'Horn'), text(15, '')},
+    }}:slice(10)
+    expect(part.tracks[1] == Track{name(0, 'Song'), instrument(0, 'b'),
+      text(15, ''), END(0)}).to.be_true()
+    expect(part.tracks[2] == Track{prefix(0, 3), name(0, 'Bass'),
+      prefix(0, 4), name(0, 'Lead'), prefix(15, 3), text(0, ''), END(0)})
+      .to.be_true()
+    expect(part.tracks[3]:get_name()).to.be_equal_to('Drums')
+    expect(part.tracks[4] == Track{name(0, 'Coda'), instrument(0, 'Horn'),
+      text(15, ''), END(0)}).to.be_true()
+  end)
+
+  it('should be those of the right song in a part of joined files', function()
+    local function song(title, part)
+      return midi.MidiFile{ticks = 96, tracks = {
+        Track{name(0, title), name(0, 'by me'), END(100)},
+        Track{name(0, part), note, END(100)},
+      }}
+    end
+    local joined = midi.MidiFile.concatenate{
+      song('One', 'Piano'), song('Two', 'Drums')}
+    for start, expected in pairs{[0] = 'One Piano', [99] = 'One Piano',
+        [100] = 'Two Drums', [101] = 'Two Drums'} do
+      local tracks = joined:slice(start).tracks
+      expect(tracks[1]:get_name() .. ' ' .. tracks[2]:get_name())
+        .to.be_equal_to(expected)
+    end
   end)
 
   it('should be changed in place', function()
