@@ -7,6 +7,7 @@
 -- * `lua-midi.track` - Track class for MIDI tracks
 -- * `lua-midi.tempo_map` - Conversion between ticks and seconds
 -- * `lua-midi.event_map` - Lookup of time and key signatures by tick
+-- * `lua-midi.measure_map` - Conversion between ticks and measures and beats
 -- * `lua-midi.event` - All MIDI event classes (available as `midi.event.*`)
 -- * `lua-midi.instrument` - General MIDI instrument definitions
 -- * `lua-midi.percussion` - General MIDI percussion note numbers
@@ -37,6 +38,7 @@ return llx.contextlib.with(llx.lock_global_table(), function()
     require 'lua-midi.track',
     require 'lua-midi.tempo_map',
     require 'lua-midi.event_map',
+    require 'lua-midi.measure_map',
     require 'lua-midi.instrument',
     require 'lua-midi.percussion',
     require 'lua-midi.controller',
