@@ -14,3 +14,74 @@ jobs:
     uses: alexames/luarocks-repository/.github/workflows/test.yml@main
     with:
       dependencies: llx
+
+  versions:
+    name: suite (${{ matrix.lua }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        lua:
+          - lua-5.1.5
+          - lua-5.2.4
+          - lua-5.3.6
+          - lua-5.4.8
+          - lua-5.5.0
+          - luajit
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The oldest version that the rockspecs allow.
+      - name: Checkout llx
+        uses: actions/checkout@v4
+        with:
+          repository: alexames/llx
+          ref: v4.0.0
+          path: llx
+
+      - name: Make llx available to require
+        run: |
+          mkdir "$RUNNER_TEMP/modules"
+          ln -s "$GITHUB_WORKSPACE/llx/src" "$RUNNER_TEMP/modules/llx"
+          echo "LUA_PATH=$RUNNER_TEMP/modules/?.lua;$RUNNER_TEMP/modules/?/init.lua;;" \
+            >> "$GITHUB_ENV"
+
+      - name: Build the interpreter
+        env:
+          LUA: ${{ matrix.lua }}
+        run: |
+          mkdir "$RUNNER_TEMP/lua"
+          cd "$RUNNER_TEMP/lua"
+          case "$LUA" in
+            luajit)
+              git clone --quiet --depth 1 --branch v2.1 \
+                https://github.com/LuaJIT/LuaJIT.git .
+              make --silent -j4
+              ln -s luajit src/lua
+              ;;
+            *)
+              sudo apt-get update --quiet
+              sudo apt-get install --quiet --yes libreadline-dev
+              curl --fail --silent --show-error --location --retry 3 \
+                "https://www.lua.org/ftp/$LUA.tar.gz" \
+                | tar -xz --strip-components=1
+              make --silent linux
+              ;;
+          esac
+          src/lua -v
+
+      - name: Run the suite
+        working-directory: tests
+        env:
+          LUA_INIT: '@support/use_sources.lua'
+        run: |
+          count=0
+          for test in test_*.lua; do
+            echo "=== $test ==="
+            "$RUNNER_TEMP/lua/src/lua" "$test"
+            count=$((count + 1))
+          done
+          echo "$count files passed"
