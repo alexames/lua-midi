@@ -287,10 +287,10 @@ end
 -- @return table Array of notes by start. Each has its entries `on` and `off`
 --   with their ticks `start` and `finish`, its `port`, a `key` for its port,
 --   channel and number, the array `notes` of all with that key, and in it
---   the index `next` of the first to start after the note off. A note that
---   is never ended has no `off`, `finish`, `notes` and `next`.
--- @return table Array of the note offs that end no note, in the same form
---   but without `on`, `start`, `port` and `key`
+--   the index `next` of the first that starts at `finish` or after it. A
+--   note that is never ended has no `off`, `finish`, `notes` and `next`.
+-- @return table Array of the note offs that end no note, with `off`,
+--   `notes` and `next`, the index of the first note after the note off
 -- @local
 local function _pair_notes(entries)
   local pairs_list, strays = {}, {}
@@ -311,55 +311,83 @@ local function _pair_notes(entries)
         local pair = {on = entry, key = key, port = port, start = entry.tick}
         table.insert(pairs_list, pair)
         table.insert(notes, pair)
-      else
-        local ended = notes[notes.first]
-        if ended then
-          notes.first = notes.first + 1
-        else
-          ended = {}
-          table.insert(strays, ended)
+        if notes.tick ~= entry.tick then
+          notes.tick, notes.first_at_tick = entry.tick, #notes
         end
-        ended.off, ended.finish = entry, entry.tick
-        ended.notes, ended.next = notes, #notes + 1
+      elseif notes[notes.first] then
+        local pair = notes[notes.first]
+        notes.first = notes.first + 1
+        pair.off, pair.finish = entry, entry.tick
+        pair.notes = notes
+        pair.next =
+          notes.tick == entry.tick and notes.first_at_tick or #notes + 1
+      else
+        table.insert(strays, {off = entry, notes = notes, next = #notes + 1})
       end
     end
   end
   return pairs_list, strays
 end
 
---- Put note offs ahead of later notes of the same key that start at their
--- tick. After the note on, a device could take a note off to end both.
--- @param entries table Array of entries
--- @param note_pairs table The notes among them; see `_pair_notes`. Their
---   ticks may have changed since they were paired.
--- @return table A new array of the entries that are not dropped
+--- Put note offs ahead of later notes that they have come to meet.
+-- Where a note overlapped the next one with its key, and ticks have changed
+-- so that it ends when that one starts, its note off has to come first.
+-- After the note on, a device could take it to end both.
+-- @param entries table Array of entries in order of their new ticks
+-- @param note_pairs table The notes among them, with their former ticks; see
+--   `_pair_notes`
+-- @return table Array of the same entries. Those that are only information
+--   in the file keep their place, and so what a MIDI Channel Prefix applies
+--   to.
 -- @local
 local function _ends_first(entries, note_pairs)
-  local index = {}  -- of each entry
-  for i, entry in ipairs(entries) do index[entry] = i end
+  for i, entry in ipairs(entries) do entry.index = i end
   local is_moved = {}
   local ends_before = {}  -- the note offs to put before a note on, last first
-  local starting = {}  -- the next note on, by key and tick
+  -- By key and tick: the next note `on`, its former tick `start`, and
+  -- `limit`, the note on that note offs have to come before
+  local by_key = {}
   for i = #note_pairs, 1, -1 do
-    local key, on, off = note_pairs[i].key, note_pairs[i].on, note_pairs[i].off
+    local pair = note_pairs[i]
+    local on, off = pair.on, pair.off
     if not on.is_dropped then
-      starting[key] = starting[key] or {}
-      local next_on = off and starting[key][off.tick]
-      if next_on and index[next_on] < index[off] then
-        is_moved[off] = true
-        ends_before[next_on] = ends_before[next_on] or {}
-        table.insert(ends_before[next_on], off)
+      local ticks = by_key[pair.key] or {}
+      by_key[pair.key] = ticks
+      local at_end = off and ticks[off.tick]
+      if at_end then
+        if at_end.start < pair.finish then at_end.limit = at_end.on end
+        -- Note offs before one that is moved are too, to keep their order.
+        local limit = at_end.limit
+        if limit and limit.index < off.index then
+          is_moved[off] = true
+          ends_before[limit] = ends_before[limit] or {}
+          table.insert(ends_before[limit], off)
+        end
       end
-      starting[key][on.tick] = on
+      local at_start = ticks[on.tick] or {}
+      ticks[on.tick] = at_start
+      at_start.on, at_start.start = on, pair.start
     end
   end
 
-  local ordered = {}
+  if next(is_moved) == nil then return entries end
+
+  local sent = {}  -- in the new order
   for _, entry in ipairs(entries) do
     local ends = ends_before[entry] or {}
-    for i = #ends, 1, -1 do table.insert(ordered, ends[i]) end
-    if not entry.is_dropped and not is_moved[entry] then
-      table.insert(ordered, entry)
+    for i = #ends, 1, -1 do table.insert(sent, ends[i]) end
+    if not is_moved[entry] and not _is_information(entry.event) then
+      table.insert(sent, entry)
+    end
+  end
+  local ordered = {}
+  local sent_count = 0
+  for i, entry in ipairs(entries) do
+    if _is_information(entry.event) then
+      ordered[i] = entry
+    else
+      sent_count = sent_count + 1
+      ordered[i] = sent[sent_count]
     end
   end
   return ordered
@@ -883,9 +911,10 @@ Track = class 'Track' {
   -- the next note of the same pitch, and left out where that note starts at
   -- the same tick. A note that overlaps the next one of the same pitch ends
   -- no later than that one does, as a note off cannot tell which of them it
-  -- ends. Other events stay in place, but a note off that ends no note of
-  -- the track stays between the same notes of its pitch, and MIDI Port and
-  -- Channel Prefix events are added where moved notes need them.
+  -- ends, and ends first if that one now starts when it ends. Other events
+  -- stay in place, but a note off that ends no note of the track stays
+  -- between the same notes of its pitch, and MIDI Port and Channel Prefix
+  -- events are added where moved notes need them.
   -- @function Track:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings: `strength`, how far to move
@@ -904,7 +933,6 @@ Track = class 'Track' {
     end
 
     local entries = _record_routing(_entries(self))
-    entries = _ends_first(entries, (_pair_notes(entries)))
     local note_pairs, strays = _pair_notes(entries)
     for _, pair in ipairs(note_pairs) do
       local on, off = pair.on, pair.off
@@ -937,23 +965,36 @@ Track = class 'Track' {
       end
     end
 
-    -- These may end a note of another track, but must not end one that has
-    -- moved here.
+    -- The other note offs may end a note of another track, but must not end
+    -- one that was moved, so they stay between the notes that are left.
+    local last_end = {}
+    for _, pair in ipairs(note_pairs) do
+      if pair.on.is_dropped then
+        pair.off.tick = last_end[pair.key] or 0
+      elseif pair.off then
+        last_end[pair.key] = pair.off.tick
+      end
+    end
     for _, stray in ipairs(strays) do
       local off, notes = stray.off, stray.notes
       local before, after = notes[stray.next - 1], notes[stray.next]
       if before then off.tick = math.max(off.tick, before.off.tick) end
       if after then off.tick = math.min(off.tick, after.on.tick) end
     end
-    return Track.from_absolute(_restore_routing(_sorted(
-      _ends_first(entries, note_pairs))))
+
+    local kept = {}
+    for _, entry in ipairs(entries) do
+      if not entry.is_dropped then table.insert(kept, entry) end
+    end
+    return Track.from_absolute(
+      _restore_routing(_ends_first(_sorted(kept), note_pairs)))
   end,
 
   --- Multiply the ticks of every event by a factor.
-  -- Absolute ticks are rounded, so errors do not add up, but notes shorter
-  -- than half a new tick get a length of 0. Events keep their order, except
-  -- that with a factor that is not whole, a note that ends at the tick the
-  -- next one of its pitch starts ends first.
+  -- Absolute ticks are rounded, so errors do not add up, but a note shorter
+  -- than a new tick can get a length of 0. Events keep their order, except
+  -- that a note that overlapped the next one of its pitch ends first if that
+  -- one now starts when it ends.
   -- @function Track:scale_ticks
   -- @param factor number Positive factor
   -- @return Track A new track
@@ -961,13 +1002,11 @@ Track = class 'Track' {
     assert(type(factor) == 'number' and factor > 0 and factor < math.huge,
       'Factor must be a positive number')
     local entries = _entries(self)
-    local is_rounded = factor % 1 ~= 0
-    local note_pairs = is_rounded and _pair_notes(entries)
+    local note_pairs = _pair_notes(entries)
     for _, entry in ipairs(entries) do
       entry.tick = math.floor(entry.tick * factor + 0.5)
     end
-    return Track.from_absolute(
-      is_rounded and _ends_first(entries, note_pairs) or entries)
+    return Track.from_absolute(_ends_first(entries, note_pairs))
   end,
 
   --- Cut out the part of a track between two ticks.

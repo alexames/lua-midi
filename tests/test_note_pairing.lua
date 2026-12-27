@@ -101,7 +101,33 @@ describe('Quantizing overlapping notes of one pitch', function()
       off(100, 0, 60, 0), END(0)}).to.be_true()
   end)
 
+  it('should leave the order of what it does not move together', function()
+    local touching = Track{on(0, 0, 60, 1), on(100, 0, 60, 2),
+      off(0, 0, 60, 3), off(100, 0, 60, 4), END(0)}
+    expect(touching:quantize(100) == touching).to.be_true()
+    expect(touching:quantize(100, {ends = true}) == touching).to.be_true()
+    -- The first note ends at a pedal event, and the second moves away.
+    local pedal = event.ControllerChangeEvent(0, 0, 64, 127)
+    expect(Track{
+      on(0, 0, 60, 1), on(400, 0, 60, 2), pedal, off(0, 0, 60, 0),
+      off(400, 0, 60, 0)}:quantize(240) == Track{
+        on(0, 0, 60, 1), event.ControllerChangeEvent(400, 0, 64, 127),
+        off(0, 0, 60, 0), on(80, 0, 60, 2), off(400, 0, 60, 0), END(0)})
+      .to.be_true()
+  end)
+
   it('should not make a note run into one it did not overlap', function()
+    -- The second note starts before the first one ends, but at its tick.
+    expect(quantized(96, Note(0, 100, 0, 60, 1), Note(100, 100, 0, 60, 2)))
+      .to.be_equal_to('0/0+96:1 0/96+100:2')
+    expect(notes(Track{on(0, 0, 60, 1), on(100, 0, 60, 2), off(0, 0, 60, 0),
+      off(100, 0, 60, 0)}:quantize(96)))
+      .to.be_equal_to('0/0+96:1 0/96+100:2')
+    -- Two notes are left out with their note offs.
+    expect(Track{
+      on(60, 0, 60, 1), on(10, 0, 60, 2), off(40, 0, 60, 0),
+      off(10, 0, 60, 0), on(0, 0, 60, 3), off(80, 0, 60, 0)}:quantize(100)
+      == Track{on(100, 0, 60, 3), off(80, 0, 60, 0), END(0)}).to.be_true()
     -- The second note is left out, but the first must not last longer.
     expect(quantized(100, Note(65, 10, 0, 60, 1), Note(65, 40, 0, 60, 2),
       Note(135, 65, 0, 60, 3))).to.be_equal_to('0/100+65:3')
@@ -123,6 +149,13 @@ describe('Quantizing overlapping notes of one pitch', function()
     expect(result == Track{
       on(100, 0, 60, 1), off(20, 0, 61, 7), off(10, 0, 60, 0),
       off(0, 0, 60, 7), END(0)}).to.be_true()
+    -- It need not follow a note that is left out.
+    result = Track{
+      on(60, 0, 60, 1), off(10, 0, 60, 0), off(10, 0, 60, 7),
+      on(10, 0, 60, 2), off(60, 0, 60, 0)}:quantize(100)
+    expect(result == Track{
+      off(80, 0, 60, 7), on(20, 0, 60, 2), off(60, 0, 60, 0), END(0)})
+      .to.be_true()
   end)
 end)
 
@@ -142,12 +175,41 @@ describe('Scaling the ticks of overlapping notes of one pitch', function()
       .to.be_true()
   end)
 
-  it('should keep the order if nothing is rounded', function()
+  it('should keep the order of the ends', function()
+    expect(Track{
+      on(0, 0, 60, 1), on(10, 0, 60, 2), on(86, 0, 60, 3), off(1, 0, 60, 4),
+      off(1, 0, 60, 5), off(102, 0, 60, 6)}:scale_ticks(0.1) == Track{
+        on(0, 0, 60, 1), on(1, 0, 60, 2), off(9, 0, 60, 4), off(0, 0, 60, 5),
+        on(0, 0, 60, 3), off(10, 0, 60, 6), END(0)}).to.be_true()
+    -- The first note ends at the tick where the third starts already.
+    expect(Track{
+      on(0, 0, 60, 1), on(10, 0, 60, 2), on(86, 0, 60, 3), off(0, 0, 60, 4),
+      off(2, 0, 60, 5), off(102, 0, 60, 6)}:scale_ticks(0.1) == Track{
+        on(0, 0, 60, 1), on(1, 0, 60, 2), off(9, 0, 60, 4), off(0, 0, 60, 5),
+        on(0, 0, 60, 3), off(10, 0, 60, 6), END(0)}).to.be_true()
+  end)
+
+  it('should keep the order of what does not come together', function()
     expect(track:scale_ticks(1) == track).to.be_true()
     local touching = Track{
       on(0, 0, 60, 1), on(5, 0, 60, 2), off(0, 0, 60, 0), END(5)}
     expect(touching:scale_ticks(2) == Track{
       on(0, 0, 60, 1), on(10, 0, 60, 2), off(0, 0, 60, 0), END(10)})
+      .to.be_true()
+    expect(touching:scale_ticks(5):scale_ticks(0.2) == touching).to.be_true()
+    expect(touching:scale_ticks(0.1) == Track{
+      on(0, 0, 60, 1), on(1, 0, 60, 2), off(0, 0, 60, 0), END(0)})
+      .to.be_true()
+  end)
+
+  it('should keep the prefix of text', function()
+    local prefix, text = event.PrefixAssignmentEvent, event.TextEvent
+    expect(Track{
+      on(0, 0, 60, 1), on(96, 0, 60, 2), prefix(0, 5), text(0, 'five'),
+      off(2, 0, 60, 0), text(9, 'all'), off(93, 0, 60, 0)}:scale_ticks(0.1)
+      == Track{
+        on(0, 0, 60, 1), off(10, 0, 60, 0), prefix(0, 5), text(0, 'five'),
+        on(0, 0, 60, 2), text(1, 'all'), off(9, 0, 60, 0), END(0)})
       .to.be_true()
   end)
 end)
