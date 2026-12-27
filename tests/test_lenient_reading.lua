@@ -160,6 +160,20 @@ describe('Wrong track lengths', function()
     end
   end)
 
+  it('should keep text that looks like a track', function()
+    local TEXT = '\0\255\1\5MTrk\0'
+    local text = event.TextEvent(0, 'MTrk\0')
+    local note = on(0, 0, 60, 1)
+    expect_tracks(file(1, chunk(TEXT .. NOTE), '\0'), Track{text, note})
+    local data = file(2, chunk(body), chunk(NOTE .. TEXT .. NOTE .. body))
+    expect_tracks(string.sub(data, 1, -3), whole,
+      Track{note, text, note, note})
+    expect_tracks(file(2, chunk(NOTE .. TEXT .. NOTE), '\1\2',
+      chunk(body)), Track{note, text, note}, whole)
+    expect_tracks(file(2, chunk(''), 'X\207IH' .. uint32(2) .. 'ab',
+      chunk(body)), Track{}, whole)
+  end)
+
   it('should take linear time', function()
     local function expect_fast(part, count)
       local parts = {'MThd\0\0\0\6\0\1\255\255\0\96'}

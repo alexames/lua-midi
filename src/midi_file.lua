@@ -261,6 +261,11 @@ local function _recover_tracks(data, tracks_count, options, warnings)
     return last_found
   end
 
+  -- Whether the length of the track with a header at a position is right.
+  local function is_followed_track(position)
+    return follow_chunks(position + 8 + _uint32_at(data, position + 4)) ~= nil
+  end
+
   -- Find the track after a position, which should hold a chunk.
   local function next_track(position)
     local found = follow_chunks(position)
@@ -285,6 +290,18 @@ local function _recover_tracks(data, tracks_count, options, warnings)
     local ending
     local events_read = 0
 
+    -- Get the position that the next event may not run past, given that of
+    -- the next header, so that it does not run into what follows the track.
+    local function get_limit(header)
+      if is_followed then return declared end
+      if not header then return #data + 1 end
+      if header < declared and not is_followed_track(header) then
+        -- This may just be text within the track.
+        return math.min(declared, #data + 1)
+      end
+      return header
+    end
+
     local function is_end(offset)
       local at = offset + 1
       local header = find_track(at)
@@ -294,8 +311,7 @@ local function _recover_tracks(data, tracks_count, options, warnings)
           offset = offset, events = events_read, warnings = #warnings}
       end
       events_read = events_read + 1
-      -- No event may run into what follows the track.
-      reader:limit((is_followed and declared or header or #data + 1) - 1)
+      reader:limit(get_limit(header) - 1)
       return false
     end
 
@@ -312,12 +328,10 @@ local function _recover_tracks(data, tracks_count, options, warnings)
     if ending and not is_complete then
       -- What follows the declared end is only part of the track if it leads
       -- to its end or to another track, and is not a chunk of its own.
-      local is_part = not is_last and not problem
-        and find_track(offset + 1) == offset + 1
+      local is_part = (length == 0 and #track.events > 0
+          or not is_last and not problem
+            and find_track(offset + 1) == offset + 1)
         and not _is_like_chunk_type(data, declared)
-      if length == 0 then
-        is_part = is_part or #track.events > 0
-      end
       if not is_part then
         while #track.events > ending.events do table.remove(track.events) end
         while #warnings > ending.warnings do table.remove(warnings) end
@@ -331,8 +345,9 @@ local function _recover_tracks(data, tracks_count, options, warnings)
       if is_last then return nil end
       -- A length that is too long can hide other tracks.
       local hidden = find_track(after)
-      if is_followed and not (hidden and hidden < declared
-          and follow_chunks(hidden + 8 + _uint32_at(data, hidden + 4))) then
+      if is_followed
+          and not (hidden and hidden < declared and is_followed_track(hidden))
+      then
         return follow_chunks(declared)
       end
       return hidden
