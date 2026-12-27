@@ -72,6 +72,7 @@ local is_violin = violin.new_program_number == midi.instrument.violin.value
 -- Edit; each of these returns a new file
 local edited = song:transpose(2):quantize(120):to_format_0()
 local finer = song:change_resolution(960)
+local converted = song:to_ticks_per_quarter()  -- from SMPTE time division
 local lower = song:transpose(-30,
   {out_of_range = 'octave', key_signatures = true})
 
