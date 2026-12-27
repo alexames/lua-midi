@@ -68,6 +68,12 @@ local finer = song:change_resolution(960)
 local lower = song:transpose(-30,
   {out_of_range = 'octave', key_signatures = true})
 
+-- Stretch a file to twice its length, leave four beats empty at its start
+-- (at 480 ticks per quarter note), and play two files together
+local slower = song:scale_ticks(2)
+local later = song:shift(4 * 480)
+local together = midi.MidiFile.merge{slower, later}
+
 -- Add, remove, join and repeat; these return new tracks and files too
 local marked = track:insert(960, midi.event.MarkerEvent(0, 'Chorus'))
 local without_bends = song:filter(function(event, tick)

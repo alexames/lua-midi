@@ -316,4 +316,144 @@ describe('Joining files', function()
   end)
 end)
 
+describe('Shifting', function()
+  local program, name = event.ProgramChangeEvent, event.SequenceNameEvent
+
+  it('should keep what describes the track at the start', function()
+    local number = event.SetSequenceNumberEvent(0, 1)
+    local signature = event.TimeSignatureEvent(0)
+    local offset = event.SMPTEOffsetEvent(0)
+    local track = Track{
+      number, name(0, 'a'), port(0, 1), tempo(0, 1), event.SystemResetEvent(0),
+      offset, text(0, 'b'), program(0, 0, 5), port(0, 2), signature,
+      on(0, 0, 60, 1), tempo(5, 2), port(0, 3), off(5, 0, 60, 0), END(3),
+    }
+    local copy = track:clone()
+    expect_track(track:shift(100), Track{
+      number, name(0, 'a'), port(0, 1), tempo(0, 1), offset, text(0, 'b'),
+      signature, event.SystemResetEvent(100), program(0, 0, 5), port(0, 2),
+      on(0, 0, 60, 1), tempo(5, 2), port(0, 3), off(5, 0, 60, 0), END(3),
+    })
+    expect(track == copy).to.be_true()
+    expect(track:shift(0) == track).to.be_true()
+  end)
+
+  it('should move what belongs to a place in the music', function()
+    for _, placed in ipairs{
+      event.MarkerEvent, event.LyricEvent, event.CueEvent} do
+      expect_track(Track{placed(0, 'a'), text(0, 'b'), text(1, 'c')}:shift(9),
+        Track{text(0, 'b'), placed(9, 'a'), text(1, 'c'), END(0)})
+    end
+  end)
+
+  it('should keep channel prefixes with their text', function()
+    expect_track(Track{
+      prefix(0, 3), name(0, 'Bass'), program(0, 3, 5), name(0, 'All'),
+      prefix(0, 4), text(0, 'a'), on(1, 4, 60, 1), END(0),
+    }:shift(9), Track{
+      name(0, 'All'), prefix(9, 3), name(0, 'Bass'), program(0, 3, 5),
+      prefix(0, 4), text(0, 'a'), on(1, 4, 60, 1), END(0),
+    })
+  end)
+
+  it('should make tracks longer', function()
+    expect_track(Track():shift(5), Track{END(5)})
+    expect_track(Track{tempo(0, 1)}:shift(5), Track{tempo(0, 1), END(5)})
+    expect_track(Track{tempo(0, 1), END(2)}:shift(5),
+      Track{tempo(0, 1), END(7)})
+  end)
+
+  it('should reject other than whole numbers from 0', function()
+    for _, ticks in ipairs{-1, 0.5, '1', math.huge, 0 / 0} do
+      expect(pcall(Track().shift, Track(), ticks)).to.be_false()
+    end
+    expect(pcall(Track().shift, Track())).to.be_false()
+  end)
+end)
+
+describe('Editing whole files', function()
+  local function song()
+    return MidiFile{ticks = 100, tracks = {
+      Track{tempo(0, 500000), tempo(100, 1000000), END(100)},
+      Track{on(0, 0, 60, 1), off(100, 0, 60, 0), END(0)},
+    }}
+  end
+
+  it('should shift all tracks', function()
+    local file = song()
+    local later = file:shift(200)
+    expect(file == song()).to.be_true()
+    expect(later == MidiFile{ticks = 100, tracks = {
+      Track{tempo(0, 500000), tempo(300, 1000000), END(100)},
+      Track{on(200, 0, 60, 1), off(100, 0, 60, 0), END(0)},
+    }}).to.be_true()
+    expect(later:get_duration()).to.be_equal_to(file:get_duration() + 1)
+  end)
+
+  it('should scale the ticks of all tracks', function()
+    local file = song()
+    file:set_smpte_timing(25, 4)
+    local slower = file:scale_ticks(2.5)
+    expect(slower == MidiFile{ticks = midi.SmpteDivision(25, 4), tracks = {
+      Track{tempo(0, 500000), tempo(250, 1000000), END(250)},
+      Track{on(0, 0, 60, 1), off(250, 0, 60, 0), END(0)},
+    }}).to.be_true()
+    expect(slower:get_duration()).to.be_equal_to(2.5 * file:get_duration())
+  end)
+end)
+
+describe('Playing files together', function()
+  local name = event.SequenceNameEvent
+
+  local function file(format, ticks, ...)
+    return MidiFile{format = format, ticks = ticks, tracks = {...}}
+  end
+
+  it('should follow the timing of the first file', function()
+    local first = file(0, 100, Track{
+      event.SetSequenceNumberEvent(0, 1), tempo(0, 1), on(0, 0, 60, 1),
+      tempo(50, 2), off(50, 0, 60, 0), END(0)})
+    local second = file(1, 50, Track{
+      event.SetSequenceNumberEvent(0, 2), event.SMPTEOffsetEvent(0),
+      name(0, 'b'), tempo(0, 3), event.TimeSignatureEvent(0),
+      event.KeySignatureEvent(0), END(9),
+    }, Track{
+      on(0, 1, 62, 1), tempo(10, 4), off(20, 1, 62, 0), END(5),
+    })
+    local copies = {first:clone(), second:clone()}
+    local merged = MidiFile.merge{first, second}
+    expect(merged == file(1, 100, first.tracks[1],
+      Track{name(0, 'b'), END(18)},
+      Track{on(0, 1, 62, 1), off(60, 1, 62, 0), END(10)})).to.be_true()
+    expect(first == copies[1] and second == copies[2]).to.be_true()
+    merged.tracks[1].events[2].tempo = 9
+    expect(first == copies[1]).to.be_true()
+  end)
+
+  it('should have format 1 for any number of files', function()
+    local one = file(0, 100, Track{END(5)})
+    expect(MidiFile.merge{one} == file(1, 100, Track{END(5)})).to.be_true()
+    expect(#MidiFile.merge{one, one, one}.tracks).to.be_equal_to(3)
+    expect(#MidiFile.merge{MidiFile(), one}.tracks).to.be_equal_to(1)
+    expect(pcall(MidiFile.merge, {})).to.be_false()
+  end)
+
+  it('should reject files that cannot be combined', function()
+    local one = file(1, 100, Track{END(5)})
+    local division = midi.SmpteDivision
+    for _, other in ipairs{
+      file(2, 100, Track{END(5)}), file(1, division(25, 4), Track{END(5)}),
+    } do
+      expect(pcall(MidiFile.merge, {one, other})).to.be_false()
+      expect(pcall(MidiFile.merge, {other, one})).to.be_false()
+    end
+    local merged = MidiFile.merge{
+      file(1, division(25, 4), Track{END(5)}),
+      file(1, division(25, 4), Track{END(6)})}
+    expect(merged.ticks == division(25, 4)).to.be_true()
+    expect(pcall(MidiFile.merge, {
+      merged, file(1, division(25, 8), Track{END(5)})})).to.be_false()
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)

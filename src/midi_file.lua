@@ -409,6 +409,40 @@ local function _recover_tracks(data, tracks_count, options, warnings)
   return tracks
 end
 
+-- Events that apply to a whole file, whatever track they are in
+local IS_FILE_SETTING = {
+  [midi_event.SetTempoEvent] = true,
+  [midi_event.TimeSignatureEvent] = true,
+  [midi_event.KeySignatureEvent] = true,
+  [midi_event.SetSequenceNumberEvent] = true,
+  [midi_event.SMPTEOffsetEvent] = true,
+}
+
+--- Give files that are to be combined the time division of the first one.
+-- @param files table Array of MIDI files
+-- @return table A new array; files that do not change are not copied
+-- @raise error if there are no files, if a file has format 2, or if files
+--   with SMPTE time division are among files with another time division
+-- @local
+local function _with_same_division(files)
+  if #files == 0 then error('At least one file is needed', 3) end
+  local first = files[1]
+  local converted = {}
+  for i, file in ipairs(files) do
+    if file:is_format_2() then
+      error('Format 2 files cannot be joined', 3)
+    end
+    if file.ticks ~= first.ticks then
+      if first:is_smpte() or file:is_smpte() then
+        error('Files with different SMPTE time division cannot be joined', 3)
+      end
+      file = file:change_resolution(first.ticks)
+    end
+    converted[i] = file
+  end
+  return converted
+end
+
 --- List the events a file needs at its start when it follows another.
 -- @param file MidiFile The file
 -- @param previous MidiFile The file before it
@@ -781,6 +815,29 @@ MidiFile = class 'MidiFile' {
     return copy
   end,
 
+  --- Multiply the ticks of every event by a factor; see
+  -- `Track:scale_ticks`. The tempo stays the same, so a factor of 2 makes the
+  -- file last twice as long.
+  -- @function MidiFile:scale_ticks
+  -- @param factor number Positive factor
+  -- @return MidiFile A new MIDI file
+  scale_ticks = function(self, factor)
+    return self:_map_tracks(function(track)
+      return track:scale_ticks(factor)
+    end)
+  end,
+
+  --- Move the events of every track to later ticks; see `Track:shift`.
+  -- @function MidiFile:shift
+  -- @param ticks number Number of ticks to add, a whole number from 0
+  -- @return MidiFile A new MIDI file
+  -- @usage
+  -- -- Start with an empty measure
+  -- local later = song:shift(song:get_measure_map():position_to_tick(2, 1))
+  shift = function(self, ticks)
+    return self:_map_tracks(function(track) return track:shift(ticks) end)
+  end,
+
   --- Cut out the part of the file between two ticks.
   -- See `Track:slice` for the options. Settings in effect at the start are
   -- those of all tracks together, except in a format 2 file, whose patterns
@@ -836,26 +893,15 @@ MidiFile = class 'MidiFile' {
   -- @raise error if a file has format 2, or if files with SMPTE time
   --   division are joined with files with another time division
   concatenate = function(files)
-    assert(#files > 0, 'At least one file is needed')
+    local converted = _with_same_division(files)
     local format = 0
-    for _, file in ipairs(files) do
-      if file:is_format_2() then
-        error('Format 2 files cannot be joined', 2)
-      end
+    for _, file in ipairs(converted) do
       if not file:is_format_0() then format = 1 end
     end
-
-    local first = files[1]
-    local converted = {}
-    for i, file in ipairs(files) do
-      if file.ticks ~= first.ticks then
-        if first:is_smpte() or file:is_smpte() then
-          error('Files with different SMPTE time division cannot be joined', 2)
-        end
-        file = file:change_resolution(first.ticks)
+    for i, file in ipairs(converted) do
+      if format == 1 and file:is_format_0() then
+        converted[i] = file:to_format_1()
       end
-      if format == 1 and file:is_format_0() then file = file:to_format_1() end
-      converted[i] = file
     end
 
     local parts = {}
@@ -867,7 +913,34 @@ MidiFile = class 'MidiFile' {
       }
     end
     local tracks = midi_track.Track._join(parts)
-    return first:_with_tracks(format, tracks)
+    return files[1]:_with_tracks(format, tracks)
+  end,
+
+  --- Combine files so that they are played together.
+  -- The result has the tracks of all files, in format 1. All files start at
+  -- the same time and are aligned by their quarter notes: the time division,
+  -- tempo, time and key signatures of the first file apply to all of them.
+  -- Those of the others are left out, as are their sequence number and SMPTE
+  -- offset.
+  --
+  -- Files that use the same channels of a MIDI port share the programs,
+  -- controllers and notes of these channels.
+  -- @param files table Array of MIDI files, at least one
+  -- @return MidiFile A new MIDI file
+  -- @raise error if a file has format 2, or if files with SMPTE time
+  --   division are combined with files with another time division
+  -- @usage
+  -- local song = MidiFile.merge{melody, accompaniment}
+  merge = function(files)
+    local tracks = llx.List{}
+    for i, file in ipairs(_with_same_division(files)) do
+      for _, track in ipairs(file.tracks) do
+        tracks:insert(i == 1 and track:clone() or track:filter(function(event)
+          return not IS_FILE_SETTING[event.class]
+        end))
+      end
+    end
+    return files[1]:_with_tracks(1, tracks)
   end,
 
   --- Repeat the file; see `MidiFile.concatenate`.
