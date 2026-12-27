@@ -622,7 +622,7 @@ SystemExclusiveEvent = class 'SystemExclusiveEvent' : extends(TimedEvent) {
   __init = function(self, time_delta, data, is_terminated)
     TimedEvent.__init(self, time_delta)
     self.data = _copy_bytes(data, validation.assert_7bit,
-      'System exclusive data (without the 0xF0 and 0xF7 around it)')
+      'System exclusive data byte (0xF0 and 0xF7 are not part of the data)')
     self.is_terminated = is_terminated ~= false
   end,
 
