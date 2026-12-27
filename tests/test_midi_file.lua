@@ -24,6 +24,14 @@ describe('MidiFileTests', function()
     expect(mf.ticks).to.be_equal_to(96)
   end)
 
+  it('should have 480 ticks per quarter note by default', function()
+    for _, mf in ipairs{MidiFile(), MidiFile(0), MidiFile{},
+        MidiFile{format = 0, tracks = {Track{EndOfTrackEvent(0)}}}} do
+      expect(mf.ticks).to.be_equal_to(480)
+    end
+    expect(MidiFile():__tobytes():sub(13, 14)).to.be_equal_to('\1\224')
+  end)
+
   it('should have zero tracks when constructed with positional args', function()
     local mf = MidiFile(1, 96)
     expect(#mf.tracks).to.be_equal_to(0)
