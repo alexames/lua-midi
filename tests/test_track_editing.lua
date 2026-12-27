@@ -481,8 +481,9 @@ describe('Playing files that reset devices together', function()
     expect_track(late.tracks[1], Track{gs(4), on(5, 0, 60, 1), xg(0), END(0)})
     expect_merged({file(100), song(xg(0))}, track(xg(0)))
     -- A file without notes sends all of its own before the first one.
-    expect_merged({file(100, Track{gm(5), END(1)}), song(gs(0))},
-      Track{gm(0), END(6)}, track())
+    expect_merged({
+      file(100, Track{name(0, 'a'), gm(5), xg(9), END(1)}), song(gs(0))},
+      Track{name(0, 'a'), gm(0), xg(0), END(15)}, track())
     -- Events can still be added with the methods of a list.
     local events = MidiFile.merge{file(100, Track{END(1)}), song(gs(0))}
       .tracks[1].events
@@ -536,6 +537,9 @@ describe('Playing files that reset devices together', function()
     -- The one whose resets are used keeps it, but before them.
     expect_merged({early, early},
       track(same, bend(0, 1, 6), volume, gm(0), program(1, 0, 5)), left)
+    -- A note off is not a note.
+    expect_merged({song(gs(0)), song(off(0, 0, 60, 0), gm(5))},
+      track(gs(0)), Track{on(8, 0, 60, 1), off(9, 0, 60, 0), END(0)})
   end)
 
   it('should keep what is only reset on some devices', function()
@@ -571,6 +575,14 @@ describe('Playing files that reset devices together', function()
     expect_merged({song(), settings},
       track(volume, program(0, 0, 3), gm(0)),
       Track{program(0, 0, 4), program(9, 0, 5), END(0)})
+    -- They can come after several resets with pauses.
+    local paused = file(100, Track{
+      gm(0), xg(9), volume, gs(0), program(5, 0, 4), gm(0), END(0)})
+    expect_merged({paused, song(bend(0, 1, 6))},
+      Track{gm(0), xg(0), volume, gs(0), program(14, 0, 4), gm(0), END(0)},
+      track(bend(0, 1, 6)))
+    expect_merged({song(gs(0)), paused}, track(gs(0)),
+      Track{program(14, 0, 4), END(0)})
     -- They can end with a reset, or be played twice.
     local ended = file(100, Track{volume, gm(9), END(0)})
     expect_merged({ended, song()}, ended.tracks[1], track())
