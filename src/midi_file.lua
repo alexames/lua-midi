@@ -527,9 +527,8 @@ MidiFile = class 'MidiFile' {
   -- signature. A file has to be finished before the next one starts, and
   -- simultaneous events are played in the order of the tracks. So if, for
   -- example, a file starts with a note that just ended in a later track, its
-  -- tracks are moved down, which can add a track for each file. Tempo,
-  -- signatures and system messages at the end of a file go to the first
-  -- track. The result has the time division of the first file, and
+  -- tracks are moved down, which can add a track for each file. Tempo and
+  -- signatures at the end of a file go to the first track. The result has the time division of the first file, and
   -- format 0 if all of the files do, otherwise format 1.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file

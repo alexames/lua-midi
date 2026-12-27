@@ -216,18 +216,25 @@ local IS_SHARED_SETTING = {
 -- Controllers that hold the notes sounding when they are pressed
 local IS_PEDAL = {[64] = true, [66] = true, [69] = true}
 
---- Follow the channel events at the tick where one group of tracks ends and
--- the next one starts.
--- The order of two of them on one port and channel matters, unless one is a
--- note and the other is a note with another number, or a note is followed
--- by something that is neither a note nor a pedal.
+--- Follow what is sent at the tick where one group of tracks ends and the
+-- next one starts.
+-- The order of two events on one port matters if they are
+-- - notes of the same channel and number
+-- - a note off and a pedal of its channel
+-- - other events of the same channel, one of which may be a note on
+-- - a system message and anything but a note off before it
 -- @return table State with methods to add an entry that ends a group, with
 --   the index of its track, and to get the last track with an entry that
 --   has to come before another one, or 0
 -- @local
 local function _new_seam()
-  -- Track indexes by address: of notes by number, and of other events
-  local notes, others = {}, {}
+  -- Track indexes: of notes by address and number, of channel events other
+  -- than note offs by address and by port, and of system messages by port
+  local notes, others, sent, system = {}, {}, {}, {}
+
+  local function raise(indexes, key, index)
+    indexes[key] = math.max(indexes[key] or 0, index)
+  end
 
   local function get_address(entry)
     return entry.port * 16 + entry.event.channel
@@ -240,21 +247,30 @@ local function _new_seam()
 
   return {
     add = function(_, entry, index)
-      local address, event = get_address(entry), entry.event
+      local event, port = entry.event, entry.port or 0
+      if not event.channel then
+        raise(system, port, index)
+        return
+      end
+      local address = get_address(entry)
       if is_note(event) then
         notes[address] = notes[address] or {}
-        local number = _note_number(event)
-        notes[address][number] = math.max(notes[address][number] or 0, index)
-      else
-        others[address] = math.max(others[address] or 0, index)
+        raise(notes[address], _note_number(event), index)
+      end
+      if event.class ~= midi_event.NoteEndEvent then
+        raise(others, address, index)
+        raise(sent, port, index)
       end
     end,
 
     last_before = function(_, entry)
-      local event = entry.event
-      if not event.channel then return 0 end
+      local event, port = entry.event, entry.port or 0
+      if midi_event.MetaEvent:__isinstance(event) then return 0 end
+      local last = system[port] or 0
+      if not event.channel then return math.max(last, sent[port] or 0) end
       local address = get_address(entry)
-      local last, ended = others[address] or 0, notes[address] or {}
+      last = math.max(last, others[address] or 0)
+      local ended = notes[address] or {}
       if is_note(event) then
         last = math.max(last, ended[_note_number(event)] or 0)
       elseif IS_PEDAL[playback_state.controller_number(event) or -1] then
@@ -573,10 +589,9 @@ Track = class 'Track' {
   --- Join groups of tracks that play together.
   -- Simultaneous events are played in the order of the tracks, so what ends
   -- one group must not be in a later track than what starts the next where
-  -- their order matters. Channel events have to stay with their notes, so
-  -- the tracks of the next group are moved down if needed; see `_new_seam`.
-  -- Tempo, signatures and system messages at the end of a group go to the
-  -- first track.
+  -- their order matters. Events have to stay with their notes, so the tracks
+  -- of the next group are moved down if needed; see `_new_seam`. Tempo and
+  -- signatures at the end of a group go to the first track.
   -- @param parts table Array of {tracks=, length=, settings=}. `length` is
   --   that of the group, and `settings` an optional array of events to add
   --   at its start.
@@ -636,19 +651,18 @@ Track = class 'Track' {
                 or class == midi_event.SMPTEOffsetEvent) then
             -- The former are added again below where they are needed, and
             -- the latter are only allowed at the start.
-          elseif event.channel then
-            if is_at_end then seam:add(entry, j + shift) end
-            add(j + shift, entry)
-          elseif IS_SHARED_SETTING[class]
-              or not midi_event.MetaEvent:__isinstance(event) then
+          elseif IS_SHARED_SETTING[class] then
+            -- The first track is where tempo and signatures belong.
             if is_at_end and j > 1 then
-              entry.prefix = nil  -- would apply to text of the first track
               table.insert(at_end, entry)
             else
-              -- The first track is where tempo and signatures belong.
-              add(IS_SHARED_SETTING[class] and j or j + shift, entry)
+              add(j, entry)
             end
           else
+            if is_at_end and not midi_event.MetaEvent:__isinstance(event)
+            then
+              seam:add(entry, j + shift)
+            end
             add(j + shift, entry)
           end
         end

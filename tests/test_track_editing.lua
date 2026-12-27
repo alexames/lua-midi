@@ -211,6 +211,39 @@ describe('Joining files', function()
       .to.be_equal_to('NoteEndEvent ControllerChangeEvent')
   end)
 
+  it('should keep system messages in order', function()
+    local function sent(midi_file)
+      local result = {}
+      for tick, e in midi_file.tracks[1]:absolute_events() do
+        if e.channel or e.class == event.SystemExclusiveEvent then
+          e = e:clone()
+          e.time_delta = tick
+          table.insert(result, tostring(e))
+        end
+      end
+      return table.concat(result, ' ')
+    end
+    local function reset(ticks, id)
+      return event.SystemExclusiveEvent(ticks, {id})
+    end
+    local volume = event.ControllerChangeEvent(100, 0, 7, 0)
+    for _, a in ipairs{
+      file(1, 100, Track{END(100)}, Track{volume, reset(0, 1)}),
+      file(1, 100, Track{reset(0, 1), END(100)}, Track{volume}),
+      file(1, 100, Track{on(0, 0, 60, 1), off(50, 0, 60, 0), reset(50, 1)},
+        Track{on(50, 0, 60, 1), off(50, 0, 60, 0), reset(0, 2)}),
+      file(1, 100, Track{event.ProgramChangeEvent(0, 0, 4), END(100)},
+        Track{on(100, 0, 60, 1)}),
+    } do
+      expect(sent(a:loop(3):to_format_0()))
+        .to.be_equal_to(sent(a:to_format_0():loop(3)))
+    end
+    -- Notes that end before a reset do not add tracks.
+    local a = file(1, 100, Track{reset(0, 1), END(100)},
+      Track{on(10, 0, 60, 1), off(90, 0, 60, 0)})
+    expect(#a:loop(5).tracks).to.be_equal_to(2)
+  end)
+
   it('should only move tracks down if needed', function()
     local a = file(1, 100, Track{tempo(0, 1), on(0, 0, 60, 1),
       off(100, 0, 60, 0)}, Track{on(0, 0, 64, 1), off(100, 0, 64, 0)},
