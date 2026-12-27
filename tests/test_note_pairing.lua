@@ -252,8 +252,16 @@ describe('Scaling the ticks of overlapping notes of one pitch', function()
         END(0)}).to.be_true()
   end)
 
+  it('should put ends first on any port', function()
+    expect(Track{
+      port(0, 1), on(0, 0, 60, 1), on(95, 0, 60, 2), off(10, 0, 60, 3),
+      off(90, 0, 60, 4), END(0)}:quantize(100, {ends = true})
+      == Track{
+        port(0, 1), on(0, 0, 60, 1), off(100, 0, 60, 3), on(0, 0, 60, 2),
+        off(100, 0, 60, 4), END(0)}).to.be_true()
+  end)
+
   it('should only move the ends of notes that come to meet', function()
-    local port = event.PortChannelPrefixEvent
     local pan = event.ControllerChangeEvent(0, 0, 10, 9)
     -- Two notes start where the first two end.
     expect(Track{
