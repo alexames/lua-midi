@@ -43,6 +43,9 @@ describe('Changing notes', function()
     for i, note in ipairs(notes) do
       expect(note == expected[i]).to.be_true()
     end
+    -- A channel prefix without data has no effect.
+    local without_channel = Track{prefix(0, {}), text(1, 'a'), END(0)}
+    expect_mapped(without_channel, function() end, without_channel)
   end)
 
   it('should keep the place of notes that sound different', function()
@@ -116,8 +119,8 @@ describe('Changing notes', function()
     expect(track:map_notes(function(note)
       return note.velocity == 2 and note
     end) == Track{
-      on(0, 0, 62, 2), text(1, 'a'), control(4, 0, 7, 1), off(0, 0, 62, 0),
-      END(0)}).to.be_true()
+      prefix(0, 0), on(0, 0, 62, 2), text(1, 'a'), control(4, 0, 7, 1),
+      off(0, 0, 62, 0), END(0)}).to.be_true()
   end)
 
   it('should not give a channel prefix to later text', function()
@@ -127,13 +130,28 @@ describe('Changing notes', function()
     expect_mapped(track, function(note)
       if note.start == 0 then note.duration = 1 end
     end, Track{
-      on(0, 0, 60, 1), off(1, 0, 60, 0), text(4, 'a'), on(0, 0, 62, 2),
-      text(1, 'b'), off(9, 0, 62, 0), END(0)})
+      on(0, 0, 60, 1), off(1, 0, 60, 0), text(4, 'a'), prefix(0, 0),
+      on(0, 0, 62, 2), text(1, 'b'), off(9, 0, 62, 0), END(0)})
     expect_mapped(track, function(note)
       if note.start == 5 then note.start, note.duration = 8, 7 end
     end, Track{
-      on(0, 0, 60, 1), off(4, 0, 60, 0), text(1, 'a'), text(1, 'b'),
-      on(2, 0, 62, 2), off(7, 0, 62, 0), END(0)})
+      on(0, 0, 60, 1), prefix(1, 0), off(3, 0, 60, 0), text(1, 'a'),
+      text(1, 'b'), on(2, 0, 62, 2), off(7, 0, 62, 0), END(0)})
+    -- A note off without a note ended the prefix.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), prefix(1, 3), off(1, 0, 62, 0), text(1, 'a'),
+      off(1, 0, 60, 0), END(0)}, function(note) note.note_number = 62 end,
+      Track{on(0, 0, 62, 1), text(3, 'a'), off(1, 0, 62, 0), END(0)})
+    -- Text with the prefix is at the same tick.
+    expect(Track{
+      prefix(0, 3), text(1, 'a'), on(0, 0, 60, 1), text(0, 'b'),
+      off(1, 0, 60, 0), END(0)}:map_notes(function() end) == Track{
+      text(1, 'b'), prefix(0, 3), text(0, 'a'), END(1)}).to.be_true()
+    -- This cannot be helped if it is needed before.
+    expect(Track{
+      prefix(0, 3), text(1, 'a'), on(0, 0, 60, 1), off(1, 0, 60, 0),
+      text(1, 'b'), END(0)}:map_notes(function() end) == Track{
+      prefix(0, 3), text(1, 'a'), text(2, 'b'), END(0)}).to.be_true()
   end)
 
   it('should end notes before others of their key start', function()
@@ -155,6 +173,123 @@ describe('Changing notes', function()
       END(0)})
   end)
 
+  it('should end notes before all others that start', function()
+    expect_mapped(Track{
+      on(0, 0, 62, 1), on(4, 0, 60, 2), off(1, 0, 60, 0), on(0, 0, 60, 3),
+      off(0, 0, 62, 9), off(5, 0, 60, 8), END(0)}, function(note)
+      note.note_number = 60
+      if note.start == 4 then note.start = 5 end
+    end, Track{
+      on(0, 0, 60, 1), off(5, 0, 60, 9), on(0, 0, 60, 2), on(0, 0, 60, 3),
+      off(1, 0, 60, 0), off(4, 0, 60, 8), END(0)})
+    expect_mapped(Track{
+      on(0, 0, 62, 1), on(5, 0, 60, 2), on(0, 0, 60, 3), off(0, 0, 62, 9),
+      off(1, 0, 60, 0), off(4, 0, 60, 8), END(0)},
+      function(note) note.note_number = 60 end, Track{
+      on(0, 0, 60, 1), off(5, 0, 60, 9), on(0, 0, 60, 2), on(0, 0, 60, 3),
+      off(1, 0, 60, 0), off(4, 0, 60, 8), END(0)})
+    -- They still do so before all else at the tick if they are moved.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), off(4, 0, 60, 0), control(1, 0, 64, 127),
+      on(0, 0, 60, 2), off(5, 0, 60, 0), END(0)}, function(note)
+      if note.start == 0 then note.duration = 5 end
+    end, Track{
+      on(0, 0, 60, 1), off(5, 0, 60, 0), control(0, 0, 64, 127),
+      on(0, 0, 60, 2), off(5, 0, 60, 0), END(0)})
+    -- Those that were together before can stay as they were.
+    local track = Track{
+      on(0, 0, 60, 1), on(5, 0, 60, 2), off(0, 0, 60, 9), off(5, 0, 60, 8),
+      END(0)}
+    expect_mapped(track, function() end, track)
+    expect_mapped(track, function(note) note.note_number = 61 end, Track{
+      on(0, 0, 61, 1), on(5, 0, 61, 2), off(0, 0, 61, 9), off(5, 0, 61, 8),
+      END(0)})
+  end)
+
+  it('should let each note keep its velocities', function()
+    -- A grace note and its main note come to start together.
+    expect_mapped(Track{
+      on(9, 0, 60, 69), off(1, 0, 60, 0), on(0, 0, 60, 99), off(10, 0, 60, 0),
+      END(0)}, function(note)
+      if note.start == 9 then note.start, note.duration = 10, 0 end
+    end, Track{
+      on(10, 0, 60, 69), off(0, 0, 60, 0), on(0, 0, 60, 99), off(10, 0, 60, 0),
+      END(0)})
+    -- So do two notes without length.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), off(2, 0, 60, 11), on(3, 0, 60, 2), off(0, 0, 60, 22),
+      END(0)}, function(note)
+      if note.start == 0 then note.start, note.duration = 5, 0 end
+    end, Track{
+      on(5, 0, 60, 1), off(0, 0, 60, 11), on(0, 0, 60, 2), off(0, 0, 60, 22),
+      END(0)})
+    expect_mapped(Track{
+      on(5, 0, 60, 1), off(0, 0, 60, 11), on(3, 0, 60, 2), off(2, 0, 60, 22),
+      END(0)}, function(note) note.start, note.duration = 5, 0 end, Track{
+      on(5, 0, 60, 1), off(0, 0, 60, 11), on(0, 0, 60, 2), off(0, 0, 60, 22),
+      END(5)})
+    -- Notes come to end together.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(5, 0, 60, 2), control(5, 0, 64, 127),
+      off(0, 0, 60, 11), off(2, 0, 60, 22), END(0)},
+      function(note) note.duration = 10 - note.start end, Track{
+      on(0, 0, 60, 1), on(5, 0, 60, 2), control(5, 0, 64, 127),
+      off(0, 0, 60, 11), off(0, 0, 60, 22), END(2)})
+    -- The second one comes to start first.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(5, 0, 60, 2), off(5, 0, 60, 11), off(0, 0, 60, 22),
+      END(0)}, function(note)
+      if note.start == 0 then note.start, note.duration = 7, 3 end
+    end, Track{
+      on(5, 0, 60, 2), on(2, 0, 60, 1), off(3, 0, 60, 22), off(0, 0, 60, 11),
+      END(0)})
+    -- The second one comes to end first.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), program(0, 0, 5), on(0, 0, 60, 2), off(5, 0, 60, 11),
+      off(5, 0, 60, 22), END(0)}, function(note)
+      if note.velocity == 1 then note.duration = 15 end
+    end, Track{
+      on(0, 0, 60, 2), program(0, 0, 5), on(0, 0, 60, 1), off(10, 0, 60, 22),
+      off(5, 0, 60, 11), END(0)})
+    -- Only the first one still lasts until the end.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(0, 0, 60, 2), off(9, 0, 60, 0), off(0, 0, 60, 8),
+      END(0)}, function(note) note.is_terminated = note.velocity == 2 end,
+      Track{on(0, 0, 60, 2), on(0, 0, 60, 1), off(9, 0, 60, 8), END(0)})
+  end)
+
+  it('should not move other notes for that', function()
+    local track = Track{
+      on(0, 0, 60, 1), off(4, 0, 60, 0), on(6, 0, 60, 2), program(0, 0, 5),
+      off(9, 0, 60, 0), END(0)}
+    -- The start goes right before the one that has to come later.
+    expect_mapped(track, function(note)
+      if note.start == 0 then note.start, note.duration = 10, 5 end
+    end, Track{
+      on(10, 0, 60, 1), on(0, 0, 60, 2), program(0, 0, 5), off(5, 0, 60, 0),
+      off(4, 0, 60, 0), END(0)})
+    expect_mapped(track, function(note)
+      if note.start == 0 then note.start, note.duration = 10, 10 end
+    end, Track{
+      on(10, 0, 60, 2), program(0, 0, 5), on(0, 0, 60, 1), off(9, 0, 60, 0),
+      off(1, 0, 60, 0), END(0)})
+  end)
+
+  it('should put notes that are moved together in their order', function()
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(1, 0, 62, 2), off(4, 0, 60, 0), off(0, 0, 62, 0),
+      END(0)}, function(note) note.start, note.duration = 3, 2 end, Track{
+      on(3, 0, 60, 1), on(0, 0, 62, 2), off(2, 0, 60, 0), off(0, 0, 62, 0),
+      END(0)})
+  end)
+
+  it('should keep the place of ends if only the start moves', function()
+    expect_mapped(Track{
+      on(0, 0, 60, 1), control(5, 0, 64, 0), off(0, 0, 60, 0), END(0)},
+      function(note) note.start, note.duration = 2, 3 end, Track{
+      on(2, 0, 60, 1), control(3, 0, 64, 0), off(0, 0, 60, 0), END(0)})
+  end)
+
   it('should keep the ends of notes without length after their starts',
   function()
     local track = Track{
@@ -169,6 +304,9 @@ describe('Changing notes', function()
     end, Track{
       text(0, 'a'), on(4, 0, 60, 1), off(0, 0, 60, 7), on(1, 0, 62, 2),
       off(0, 0, 62, 8), text(1, 'b'), END(0)})
+    expect_mapped(Track{on(0, 0, 60, 1), off(2, 0, 60, 7), END(5)},
+      function(note) note.start, note.duration = 4, 0 end,
+      Track{on(4, 0, 60, 1), off(0, 0, 60, 7), END(3)})
     -- Also where they meet another note
     expect_mapped(Track{
       on(0, 0, 61, 1), off(2, 0, 61, 0), on(3, 0, 60, 2), off(4, 0, 60, 0),
@@ -177,7 +315,7 @@ describe('Changing notes', function()
         note.start, note.duration, note.note_number = 5, 0, 60
       end
     end, Track{
-      on(5, 0, 60, 2), on(0, 0, 60, 1), off(0, 0, 60, 0), off(4, 0, 60, 0),
+      on(5, 0, 60, 1), off(0, 0, 60, 0), on(0, 0, 60, 2), off(4, 0, 60, 0),
       END(0)})
     local short = Track{on(3, 0, 60, 1), text(0, 'a'), off(0, 0, 60, 0), END(1)}
     expect_mapped(short, function(note) note.velocity = 5 end,
@@ -223,6 +361,12 @@ describe('Changing notes', function()
     expect_mapped(track, function(note)
       note.start, note.duration = 4, 20
     end, Track{on(4, 0, 60, 1), off(1, 0, 61, 2), off(19, 0, 60, 0), END(0)})
+    -- The other one is within the second note when the first has ended.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(1, 0, 60, 2), off(1, 0, 60, 3), off(1, 0, 61, 4),
+      off(1, 0, 60, 5), END(0)}, function(note) note.note_number = 61 end,
+      Track{on(0, 0, 61, 1), on(1, 0, 61, 2), off(1, 0, 61, 3),
+      off(2, 0, 61, 5), END(0)})
     expect_mapped(track, function(note)
       note.start, note.port = 4, 1
     end, Track{
@@ -244,6 +388,14 @@ describe('Changing notes', function()
     expect(legato == Track{
       on(0, 0, 60, 1), off(4, 0, 60, 0), on(0, 0, 62, 1), off(6, 0, 62, 0),
       on(0, 0, 64, 1), off(2, 0, 64, 0), END(0)}).to.be_true()
+    -- They only need to be valid then.
+    last = nil
+    expect(track:map_notes(function(note)
+      if last then last.duration = 1 end
+      last = note
+      note.duration = note.start < 10 and -1 or 2
+      return note
+    end) == track).to.be_true()
   end)
 
   it('should accept other notes in their place', function()
@@ -255,14 +407,18 @@ describe('Changing notes', function()
 
   it('should reject what is not a note', function()
     local track = Track{on(1, 0, 60, 1), off(1, 0, 60, 0), END(0)}
+    local file = MidiFile{format = 1, ticks = 96, tracks = {track}}
     local function expect_error(pattern, transform)
-      local ok, message = pcall(function()
-        track:map_notes(transform)
-        return true
-      end)
-      expect(ok).to.be_false()
-      expect(message:match('test_map_notes%.lua:%d+: ' .. pattern))
-        .to.be_truthy()
+      for _, target in ipairs{track, file} do
+        local ok, message = pcall(function()
+          target:map_notes(transform)
+          return true
+        end)
+        expect(ok).to.be_false()
+        -- The error is where this was called.
+        expect(message:match('test_map_notes%.lua:%d+: ' .. pattern))
+          .to.be_truthy()
+      end
     end
     for _, wrong in ipairs{true, 5, 'note', {}, track} do
       expect_error('Expected a Note or nil', function() return wrong end)

@@ -516,12 +516,14 @@ local function _assert_ticks(ticks, name, level)
 end
 
 --- Assert that the times of a note are valid and that it is not a note off.
+-- @param note Note The note
+-- @param level number The level at which to raise an error
 -- @local
-local function _assert_note(note)
-  _assert_ticks(note.start, 'Note start', 4)
-  _assert_ticks(note.duration, 'Note duration', 4)
+local function _assert_note(note, level)
+  _assert_ticks(note.start, 'Note start', level + 1)
+  _assert_ticks(note.duration, 'Note duration', level + 1)
   if note.velocity == 0 then
-    error('The velocity of a note must be 1-127, got 0', 3)
+    error('The velocity of a note must be 1-127, got 0', level)
   end
 end
 
@@ -614,87 +616,232 @@ local function _new_note(pair, length)
     off and off.event.velocity or 0, off ~= nil, pair.port)
 end
 
+--- Create the entries for the events of a note.
+-- Both have what `_arrange_notes` needs: the `key`, `start` and `finish` of
+-- the note, its `index` and whether they are its start.
+-- @param note Note The note
+-- @param index number Its index among all notes that are written
+-- @param is_ended boolean Whether the note has a note off
+-- @return table Entry of the note on
+-- @return table Entry of the note off, or nil
+-- @local
+local function _new_note_entries(note, index, is_ended)
+  local on = midi_event.NoteBeginEvent(
+    0, note.channel, note.note_number, note.velocity)
+  local key = _note_key(note.port, on)
+  local finish = is_ended and note.start + note.duration or math.huge
+  local function new_entry(tick, event, is_start)
+    return {tick = tick, event = event, port = note.port, key = key,
+      start = note.start, finish = finish, index = index, is_start = is_start}
+  end
+  return new_entry(note.start, on, true),
+    is_ended and new_entry(finish, midi_event.NoteEndEvent(
+      0, note.channel, note.note_number, note.release_velocity), false) or nil
+end
+
+--- Put other entries in the place of some.
+-- @param entries table Array of entries
+-- @param places table By entry, the array of those to put in its place
+-- @return table A new array of entries
+-- @local
+local function _with_places(entries, places)
+  local replaced = {}
+  for _, entry in ipairs(entries) do
+    for _, other in ipairs(places[entry] or {entry}) do
+      table.insert(replaced, other)
+    end
+  end
+  return replaced
+end
+
 --- Write changed notes back to the entries of a track.
 -- Events that stay on their tick, port and channel keep their place. Others
--- are moved: note offs before all else at their tick, note ons after it.
--- @param entries table Array of entries with their ports; it is changed
+-- are moved: note offs before all else at their tick, and note ons after it.
+-- @param entries table Array of entries with their ports
 -- @param note_pairs table The notes among them, see `_pair_notes`, each with
 --   the `note` to write, or nil to leave it out
 -- @param length number Length of the new track
--- @return table Array of entries in the order of their ticks
+-- @return table Array of entries in the order of their ticks, as they are
+--   needed by `_arrange_notes`
 -- @local
 local function _replace_notes(entries, note_pairs, length)
-  local starts, ends = {}, {}  -- the events that are moved
-  local new_pairs = {}
-  local is_any_dropped = false
-  for _, pair in ipairs(note_pairs) do
+  local places = {}
+  local starts, ends = {}, {}  -- what is moved
+  for i, pair in ipairs(note_pairs) do
     local note, on, off = pair.note, pair.on, pair.off
-    on.is_dropped = true
-    if off then off.is_dropped = true end
+    places[on] = {}
+    if off then places[off] = {} end
     if note then
-      local finish = note.start + note.duration
-      local event = midi_event.NoteBeginEvent(
-        0, note.channel, note.note_number, note.velocity)
-      local key = _note_key(note.port, event)
-      local is_same_channel =
-        math.floor(key / 128) == math.floor(pair.key / 128)
-
-      local start = {tick = note.start, port = note.port, event = event}
-      local keeps_start = is_same_channel and note.start == pair.start
-      if keeps_start then
-        on.event, on.is_dropped, start = event, false, on
-      else
-        table.insert(starts, start)
+      local start, ending = _new_note_entries(note, i,
+        note.is_terminated ~= false or note.start + note.duration < length)
+      local is_same_channel = note.port == pair.port
+        and note.channel == on.event.channel
+      local place = starts
+      if is_same_channel and start.tick == pair.start then
+        place, start.former_key = places[on], pair.key
       end
-
-      local ending
-      if note.is_terminated ~= false or finish < length then
+      table.insert(place, start)
+      if ending then
+        place = ends
+        if is_same_channel and ending.tick == pair.finish then
+          place, ending.former_key = places[off], pair.key
+        end
+        table.insert(place, ending)
         -- A note on with velocity 0 can stay one.
-        local is_note_on = off and note.release_velocity == 0
-          and off.event.class == midi_event.NoteBeginEvent
-        local event_class =
-          is_note_on and midi_event.NoteBeginEvent or midi_event.NoteEndEvent
-        event = event_class(
-          0, note.channel, note.note_number, note.release_velocity)
-        ending = {tick = finish, port = note.port, event = event}
-        if is_same_channel and finish == pair.finish
-            and (keeps_start or note.duration > 0) then
-          off.event, off.is_dropped, ending = event, false, off
-        elseif note.duration > 0 then
-          table.insert(ends, ending)
-        elseif keeps_start then
-          on.ending = ending  -- right after the note on
-        else
-          table.insert(starts, ending)
+        if off and off.event.class == midi_event.NoteBeginEvent
+            and note.release_velocity == 0 then
+          ending.event = midi_event.NoteBeginEvent(
+            0, note.channel, note.note_number, 0)
         end
       end
-
-      -- With another number, a note can come to meet any other one.
-      local is_same = key == pair.key
-      table.insert(new_pairs, {
-        key = key,
-        on = start,
-        off = note.duration > 0 and ending or nil,
-        start = is_same and pair.start or -1,
-        finish = is_same and pair.finish or math.huge,
-      })
     end
-    is_any_dropped = is_any_dropped or on.is_dropped or off and off.is_dropped
   end
 
   local ordered = ends
-  for _, entry in ipairs(entries) do
-    -- Without the events that ended their effect, prefix events could apply
-    -- to more than before. They are added again where they are needed.
-    if not entry.is_dropped and not (is_any_dropped
-        and entry.event.class == midi_event.PrefixAssignmentEvent) then
-      table.insert(ordered, entry)
-      if entry.ending then table.insert(ordered, entry.ending) end
-    end
+  for _, entry in ipairs(_with_places(entries, places)) do
+    table.insert(ordered, entry)
   end
   for _, entry in ipairs(starts) do table.insert(ordered, entry) end
   table.insert(ordered, {tick = length, event = EndOfTrackEvent(0)})
-  return _ends_first(_sorted(ordered), new_pairs)
+  return _sorted(ordered)
+end
+
+--- Whether the note of an entry comes before that of another one with its
+-- key. As a note off ends the oldest note, each ends its own one if both the
+-- note ons and the note offs of a tick are in this order.
+-- @local
+local function _is_note_before(entry, other)
+  if entry.start ~= other.start then return entry.start < other.start end
+  if entry.finish ~= other.finish then return entry.finish < other.finish end
+  return entry.index < other.index
+end
+
+--- Whether entries with one key at one tick were together before, and are
+-- still in the right order.
+-- @local
+local function _is_settled(group)
+  local last = {}  -- the last note on and the last note off
+  for _, entry in ipairs(group) do
+    local before = last[entry.is_start]
+    if not entry.former_key or entry.former_key ~= group[1].former_key
+        or before and _is_note_before(entry, before) then
+      return false
+    end
+    last[entry.is_start] = entry
+  end
+  return true
+end
+
+--- Arrange entries with one key at one tick; see `_arrange_notes`.
+-- @param group table Array of the entries in order
+-- @param places table By entry, the array of those to put in its place; it is
+--   added to
+-- @local
+local function _arrange_group(group, places)
+  local starts, ends = {}, {}
+  local short_ends = {}  -- the note offs of notes without length
+  local start_places, end_places = {}, {}  -- of what was not moved, in order
+  for _, entry in ipairs(group) do
+    places[entry] = {}
+    if entry.is_start then
+      table.insert(starts, entry)
+      if entry.former_key then table.insert(start_places, entry) end
+    elseif entry.start == entry.tick then
+      table.insert(short_ends, entry)
+    else
+      table.insert(ends, entry)
+      -- Notes end before others start.
+      if entry.former_key then
+        table.insert(end_places, starts[1] or entry)
+      end
+    end
+  end
+  table.sort(starts, _is_note_before)
+  table.sort(ends, _is_note_before)
+  table.sort(short_ends, _is_note_before)
+
+  -- Moved note offs come first, or right after one that was not moved.
+  local kept_count, place = 0, group[1]
+  for _, ending in ipairs(ends) do
+    if ending.former_key then
+      kept_count = kept_count + 1
+      place = end_places[kept_count]
+    end
+    table.insert(places[place], ending)
+  end
+
+  -- Moved note ons come last, or right before one that was not moved.
+  local short_count = 0
+  kept_count = 0
+  for _, start in ipairs(starts) do
+    place = start_places[kept_count + 1] or group[#group]
+    table.insert(places[place], start)
+    if start.finish == start.tick then
+      short_count = short_count + 1
+      table.insert(places[place], short_ends[short_count])
+    end
+    if start.former_key then kept_count = kept_count + 1 end
+  end
+end
+
+--- Arrange the events of notes that share a tick, port, channel and number.
+-- Notes end before others start, as a device could take a note off to end
+-- both, but those without length end right after their own start. Each note
+-- off ends its own note, unless a note lies within another. Events that were
+-- not moved keep their places if possible.
+-- @param entries table Array of entries in order. Those of notes come from
+--   `_new_note_entries`. If they were not moved, they also have the key they
+--   had before as `former_key`, and those with the same one were together.
+-- @return table A new array of the same entries
+-- @local
+local function _arrange_notes(entries)
+  local groups = {}
+  local latest = {}  -- by key, the last group
+  for _, entry in ipairs(entries) do
+    if entry.key then
+      local group = latest[entry.key]
+      if not group or group[1].tick ~= entry.tick then
+        group = {}
+        latest[entry.key] = group
+        table.insert(groups, group)
+      end
+      table.insert(group, entry)
+    end
+  end
+  local places = {}
+  for _, group in ipairs(groups) do
+    if #group > 1 and not _is_settled(group) then
+      _arrange_group(group, places)
+    end
+  end
+  return _with_places(entries, places)
+end
+
+--- Leave out MIDI Channel Prefix events that now apply to an entry that had
+-- no prefix, as the channel events that ended their effect are gone.
+-- @param entries table Array of entries in order, with their routing
+-- @return table A new array of the entries that are left, in the order that
+--   `_restore_routing` gives them
+-- @local
+local function _without_wrong_prefixes(entries)
+  local ordered = _unprefixed_first(entries)
+  local is_wrong = false  -- whether a prefix event would be here
+  for i = #ordered, 1, -1 do
+    local entry = ordered[i]
+    local event = entry.event
+    if event.class == midi_event.PrefixAssignmentEvent then
+      entry.is_dropped = is_wrong and event:get_channel() ~= nil
+    elseif event.channel then
+      is_wrong = false
+    elseif _takes_prefix(event) then
+      is_wrong = not entry.prefix
+    end
+  end
+  local kept = {}
+  for _, entry in ipairs(ordered) do
+    if not entry.is_dropped then table.insert(kept, entry) end
+  end
+  return kept
 end
 
 --- Track class representing a single MIDI track.
@@ -780,9 +927,10 @@ Track = class 'Track' {
   --- Create a track from notes, the counterpart of `get_notes`.
   -- A note that is not terminated gets no note off, but the track lasts at
   -- least until its end. A note off is taken to end the oldest sounding note
-  -- of its pitch, so where one note lies within another of the same port,
-  -- channel and number, reading the track back swaps their ends. MIDI Port
-  -- events are added where notes are on another port than those before.
+  -- of its pitch, so where a note starts after another of the same port,
+  -- channel and number and ends before it, reading the track back swaps their
+  -- ends. MIDI Port events are added where notes are on another port than
+  -- those before.
   -- @param notes table Array of `Note` objects in any order
   -- @return Track A new track
   -- @raise error if a start or duration is negative or not a whole number,
@@ -792,23 +940,20 @@ Track = class 'Track' {
   --   Note(0, 480, 0, 60, 100), Note(480, 480, 0, 64, 100)}
   from_notes = function(notes)
     local entries, starts = {}, {}
-    for _, note in ipairs(notes) do
-      _assert_note(note)
-      local finish = note.start + note.duration
-      local ending = note.is_terminated
-        and midi_event.NoteEndEvent(
-          0, note.channel, note.note_number, note.release_velocity)
-        or midi_event.EndOfTrackEvent(0)
-      table.insert(starts, {tick = note.start, port = note.port, event =
-        midi_event.NoteBeginEvent(
-          0, note.channel, note.note_number, note.velocity)})
+    for i, note in ipairs(notes) do
+      _assert_note(note, 3)
+      local start, ending = _new_note_entries(note, i, note.is_terminated)
+      ending = ending
+        or {tick = note.start + note.duration, event = EndOfTrackEvent(0)}
+      start.former_key, ending.former_key = start.key, ending.key
+      table.insert(starts, start)
       -- At the same tick notes end before others start, but not before they
       -- have started themselves.
-      table.insert(note.duration > 0 and entries or starts,
-        {tick = finish, port = note.port, event = ending})
+      table.insert(note.duration > 0 and entries or starts, ending)
     end
     for _, entry in ipairs(starts) do table.insert(entries, entry) end
-    return Track.from_absolute(_restore_routing(_sorted(entries)))
+    return Track.from_absolute(
+      _restore_routing(_arrange_notes(_sorted(entries))))
   end,
 
   --- Get the length of the track.
@@ -891,41 +1036,57 @@ Track = class 'Track' {
   -- until the next.
   --
   -- What moves to another tick, channel or port goes after all else at its
-  -- tick if it is the start of a note, and before all else if it is the end.
+  -- tick if it is the start of a note, and before all else if it is the end,
+  -- but the end of a note without length comes right after its start. Where
+  -- notes come to share a tick, port, channel and number, those that end
+  -- there do so before others start, and in an order that lets each keep its
+  -- own note off, unless one lies within another; see `Track.from_notes`.
+  --
   -- Notes with `is_terminated` false have no note off if they last until the
   -- end of the track, which gets longer if a note needs it. Note offs without
-  -- a note are left out where they would end one now. Where a note comes to
-  -- lie within another, see `Track.from_notes`. Key pressure events are not
-  -- changed with their note.
+  -- a note are left out where they would end one now. Key pressure events are
+  -- not changed with their note. A MIDI Channel Prefix lasts until the next
+  -- channel event, so it can reach later text if the note event that ended it
+  -- is moved or left out.
   -- @function Track:map_notes
   -- @param transform function Called with a `Note`; returns a `Note` or nil
   -- @return Track A new track
-  -- @raise error if a start or duration is negative or not a whole number,
-  --   or a velocity is 0, which would make a note off
+  -- @raise error if the function returns something else, if a start or
+  --   duration is negative or not a whole number, or if a velocity is 0,
+  --   which would make a note off
   -- @usage
   -- local staccato = track:map_notes(function(note)
   --   note.duration = math.ceil(note.duration / 2)
   --   return note
   -- end)
   map_notes = function(self, transform)
+    local mapped = self:_map_notes(transform)
+    return mapped
+  end,
+
+  --- Change the notes of the track; see `map_notes`.
+  -- Errors are raised where the function was called that calls this one.
+  -- @local
+  _map_notes = function(self, transform)
     local entries = _record_routing(_entries(self))
     local note_pairs, strays = _pair_notes(entries)
     local length = self:get_length()
     for _, pair in ipairs(note_pairs) do
       local note = transform(_new_note(pair, length))
       if note and not Note:__isinstance(note) then
-        error('Expected a Note or nil, got ' .. tostring(note), 2)
+        error('Expected a Note or nil, got ' .. tostring(note), 3)
       end
       pair.note = note
     end
     for _, pair in ipairs(note_pairs) do
       if pair.note then
-        _assert_note(pair.note)
+        _assert_note(pair.note, 4)
         length = math.max(length, pair.note.start + pair.note.duration)
       end
     end
-    return Track.from_absolute(_restore_routing(_without_strays_in_notes(
-      _replace_notes(entries, note_pairs, length), strays)))
+    local arranged = _arrange_notes(_replace_notes(entries, note_pairs, length))
+    return Track.from_absolute(_restore_routing(_without_wrong_prefixes(
+      _without_strays_in_notes(arranged, strays))))
   end,
 
   --- Merge tracks into one, keeping every event at its absolute tick.
