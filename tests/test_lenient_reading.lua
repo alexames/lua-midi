@@ -320,8 +320,25 @@ describe('Truncated RIFF files', function()
     local short = data:sub(1, -5)
     expect(pcall(MidiFile.from_bytes, short)).to.be_false()
     local warnings = expect_tracks(short, whole, Track{on(0, 0, 60, 1)})
-    expect(#warnings).to.be_equal_to(1)
+    expect(#warnings).to.be_equal_to(2)
     expect(warnings[1].track).to.be_equal_to(2)
+    expect(warnings[2].message)
+      .to.be_equal_to('RIFF file ends before its data chunk does')
+  end)
+
+  it('should be reported if only their size is wrong', function()
+    local midi_data = file(1, chunk(NOTE .. END_BYTES))
+    local function with_size(size)
+      return riff(midi_data):gsub('data....', 'data' .. size .. '\0\0\0', 1)
+    end
+    expect(#midi_data).to.be_equal_to(30)
+    expect(#expect_tracks(with_size('\30'), whole)).to.be_equal_to(0)
+    for _, size in ipairs{'\31', '\32', '\200'} do
+      local warnings = expect_tracks(with_size(size), whole)
+      expect(#warnings).to.be_equal_to(1)
+      expect(warnings[1].track).to.be_nil()
+      expect(pcall(MidiFile.from_bytes, with_size(size))).to.be_false()
+    end
   end)
 end)
 

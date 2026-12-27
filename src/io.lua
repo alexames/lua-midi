@@ -91,36 +91,11 @@ local function _read_byte(file)
   return byte(_read_bytes(file, 1), 1)
 end
 
---- Read a run of bytes from a file.
--- Reads in bounded pieces, so a corrupt length raises an EOF error rather
--- than reserving memory for data that is not there.
--- @param file file An open file handle for reading
--- @param n number The number of bytes to read
--- @return string The bytes read
--- @raise error on unexpected EOF
-function readBytes(file, n)
-  -- A reader of a string can tell right away.
-  local available = file.available and file:available()
-  if available and n > available then
-    -- %d is limited to 31 bits in some versions of Lua.
-    error(compat.format(
-      'Unexpected end of MIDI data (wanted %.0f bytes, got %d)', n, available),
-      2)
-  end
-  local parts = {}
-  while n > 0 do
-    local size = math.min(n, 65536)
-    parts[#parts + 1] = _read_bytes(file, size)
-    n = n - size
-  end
-  return table.concat(parts)
-end
-
---- Read a run of bytes from a file, or as many of them as there are.
--- @param file file An open file handle for reading
--- @param n number The number of bytes to read
--- @return string The bytes read, fewer than n if the file ends first
-function readAvailable(file, n)
+--- Read as many bytes from a file as there are, but not more than n.
+-- Reads in bounded pieces, so that a corrupt length does not reserve memory
+-- for data that is not there.
+-- @local
+local function _read_available(file, n)
   local parts = {}
   while n > 0 do
     local bytes = file:read(math.min(n, 65536))
@@ -129,6 +104,29 @@ function readAvailable(file, n)
     n = n - #bytes
   end
   return table.concat(parts)
+end
+
+--- Read a run of bytes from a file.
+-- @param file file An open file handle for reading
+-- @param n number The number of bytes to read
+-- @return string The bytes read
+-- @raise error on unexpected EOF
+function readBytes(file, n)
+  local bytes = _read_available(file, n)
+  if #bytes < n then
+    -- %d is limited to 31 bits in some versions of Lua.
+    error(compat.format(
+      'Unexpected end of MIDI data (wanted %.0f bytes, got %d)', n, #bytes), 2)
+  end
+  return bytes
+end
+
+--- Read a run of bytes from a file, or as many of them as there are.
+-- @param file file An open file handle for reading
+-- @param n number The number of bytes to read
+-- @return string The bytes read, fewer than n if the file ends first
+function readAvailable(file, n)
+  return _read_available(file, n)
 end
 
 --- Write a run of bytes to a file.

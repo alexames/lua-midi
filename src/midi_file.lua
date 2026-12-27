@@ -135,6 +135,7 @@ end
 -- @param options table Optional; see `MidiFile.read`
 -- @return string Contents of the 'data' chunk, as much of it as there is
 --   in a lenient read
+-- @return boolean Whether the file ends before the chunk does
 -- @raise error if the file holds no MIDI data
 -- @local
 local function _read_riff(file, options)
@@ -150,7 +151,7 @@ local function _read_riff(file, options)
     if chunk_type == 'data' then
       local data = read_data(file, size)
       if size % 2 == 1 then file:read(1) end
-      return data
+      return data, #data < size
     end
     midi_io.readBytes(file, size + size % 2)
   end
@@ -1407,8 +1408,11 @@ MidiFile = class 'MidiFile' {
   -- @local
   _read_file = function(file, options)
     local file_type = file:read(4)
+    local is_riff_cut = false
     if file_type == 'RIFF' then
-      file = midi_io.string_reader(_read_riff(file, options))
+      local data
+      data, is_riff_cut = _read_riff(file, options)
+      file = midi_io.string_reader(data)
       file_type = file:read(4)
     end
     assert(file_type == 'MThd', 'Invalid MIDI file header')
@@ -1444,6 +1448,10 @@ MidiFile = class 'MidiFile' {
           table.insert(warnings, {message = compat.format(
             'Expected %d tracks, ignored %d more', tracks_count, ignored)})
         end
+      end
+      if is_riff_cut then
+        table.insert(warnings,
+          {message = 'RIFF file ends before its data chunk does'})
       end
       midi_file.tracks = tracks
       local is_valid, problem = midi_file:validate_format()
