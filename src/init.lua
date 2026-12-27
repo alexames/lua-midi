@@ -10,6 +10,7 @@
 -- * `lua-midi.event` - All MIDI event classes (available as `midi.event.*`)
 -- * `lua-midi.instrument` - General MIDI instrument definitions
 -- * `lua-midi.percussion` - General MIDI percussion note numbers
+-- * `lua-midi.pitch` - Names of notes and keys
 -- * `lua-midi.controller` - Controller names and RPN/NRPN helpers
 -- * `lua-midi.validation` - MIDI file validation utilities
 --
@@ -39,6 +40,7 @@ return llx.contextlib.with(llx.lock_global_table(), function()
     require 'lua-midi.event_map',
     require 'lua-midi.instrument',
     require 'lua-midi.percussion',
+    require 'lua-midi.pitch',
     require 'lua-midi.controller',
     require 'lua-midi.validation',
     event=require 'lua-midi.event',

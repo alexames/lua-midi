@@ -46,6 +46,10 @@ local signature = song:get_time_signature_map():get(960)
 print(signature.numerator, signature.denominator)
 print(song:get_key_signature_map():get(960).sharps_flats)
 
+-- Name notes and keys; note 60 is C4
+print(midi.note_name(61), midi.note_number('Eb3'), midi.key_name(-2, false))
+local key = midi.event.KeySignatureEvent(0, midi.parse_key('F# minor'))
+
 -- Build a track from notes: start, duration, channel, number, velocity
 local melody = midi.Track.from_notes{
   midi.Note(0, 480, 0, 60, 100), midi.Note(480, 480, 0, 64, 100)}
@@ -56,6 +60,8 @@ local is_violin = violin.new_program_number == midi.instrument.violin.value
 -- Edit; each of these returns a new file
 local edited = song:transpose(2):quantize(120):to_format_0()
 local finer = song:change_resolution(960)
+local lower = song:transpose(-30,
+  {out_of_range = 'octave', key_signatures = true})
 
 -- Cut out ticks 1920 to 3840. Notes are cut at the edges, and the tempo,
 -- programs and controllers in effect at the start are repeated there
