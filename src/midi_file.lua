@@ -38,6 +38,7 @@ local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
 local class = llx.class
+local decorated, property = llx.decorator.decorated, llx.property.property
 local with = llx.contextlib.with
 
 local band, rshift = compat.band, compat.rshift
@@ -57,13 +58,24 @@ local _code_to_frame_rate = {
   [30] = 30,
 }
 
+--- Assert that the fields of a SMPTE time division are valid.
+-- @local
+local function _assert_smpte_division(frame_rate, ticks_per_frame)
+  if frame_rate == nil or not _frame_rate_to_code[frame_rate] then
+    error(compat.format('Invalid SMPTE frame rate: %s', tostring(frame_rate)))
+  end
+  validation.assert_8bit(ticks_per_frame, 'Ticks per frame')
+  assert(ticks_per_frame > 0, 'Ticks per frame must be at least 1')
+end
+
 --- SMPTE time division.
 -- Represents SMPTE-based timing (frames per second + ticks per frame)
 -- as a proper value type with equality, cloning, and string conversion.
 -- @type SmpteDivision
 -- @field frame_rate number Frame rate (24, 25, 29.97, or 30)
 -- @field ticks_per_frame number Ticks per frame (sub-frame resolution)
--- @field encoded number Signed 16-bit encoding for the MIDI header
+-- @field encoded number Signed 16-bit encoding for the MIDI header, given
+--   by the other fields (read-only)
 SmpteDivision = class 'SmpteDivision' {
   --- Create a new SmpteDivision.
   -- @function SmpteDivision:__init
@@ -72,18 +84,21 @@ SmpteDivision = class 'SmpteDivision' {
   -- @raise error if frame_rate is not a valid SMPTE rate, or
   --   ticks_per_frame does not fit in a byte
   __init = function(self, frame_rate, ticks_per_frame)
-    local frame_rate_code = _frame_rate_to_code[frame_rate]
-    if not frame_rate_code then
-      error(compat.format('Invalid SMPTE frame rate: %g', frame_rate))
-    end
-    validation.assert_8bit(ticks_per_frame, 'Ticks per frame')
-    assert(ticks_per_frame > 0, 'Ticks per frame must be at least 1')
+    _assert_smpte_division(frame_rate, ticks_per_frame)
     self.frame_rate = frame_rate
     self.ticks_per_frame = ticks_per_frame
-    -- The high byte is the negative frame rate in two's complement; the
-    -- low byte is the unsigned ticks per frame.
-    self.encoded = -frame_rate_code * 256 + ticks_per_frame
   end,
+
+  [decorated('encoded', property)] = {
+    get = function(self)
+      -- The fields may have been assigned since the constructor checked them.
+      _assert_smpte_division(self.frame_rate, self.ticks_per_frame)
+      -- The high byte is the negative frame rate in two's complement; the
+      -- low byte is the unsigned ticks per frame.
+      return -_frame_rate_to_code[self.frame_rate] * 256
+        + self.ticks_per_frame
+    end,
+  },
 
   __eq = function(self, other)
     return self.class == other.class
@@ -440,7 +455,8 @@ MidiFile = class 'MidiFile' {
   -- @param args_or_format number|table Either the format
   --   number (0, 1, or 2), or a table with keys
   -- @param ticks number Number of ticks per quarter note (default 92)
-  -- @param tracks List List of Track objects (default empty)
+  -- @param tracks List|table Array of Track objects (default empty). A List
+  --   is used as it is, and any other array is copied into one.
   -- @return MidiFile A new MidiFile instance
   -- @usage
   -- -- Table constructor
@@ -448,15 +464,14 @@ MidiFile = class 'MidiFile' {
   -- -- Positional arguments
   -- local midi = MidiFile(1, 480)
   __init = function(self, args_or_format, ticks, tracks)
+    local format = args_or_format
     if type(args_or_format) == 'table' then
-      self.format = args_or_format.format or 1
-      self.ticks = args_or_format.ticks or 92
-      self.tracks = args_or_format.tracks or llx.List{}
-    else
-      self.format = args_or_format or 1
-      self.ticks = ticks or 92
-      self.tracks = tracks or llx.List{}
+      format, ticks = args_or_format.format, args_or_format.ticks
+      tracks = args_or_format.tracks
     end
+    self.format = format or 1
+    self.ticks = ticks or 92
+    self.tracks = midi_track.Track._to_list(tracks, 'Tracks')
     if not SmpteDivision:__isinstance(self.ticks) then
       validation.assert_ticks(self.ticks)
     end

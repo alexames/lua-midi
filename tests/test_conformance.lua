@@ -89,6 +89,33 @@ describe('SysEx', function()
     expect(pcall(event.SystemExclusiveEvent, 0, {256})).to.be_false()
     expect(pcall(event.TextEvent, 0, {'a'})).to.be_false()
   end)
+
+  it('should reject values that are not data bytes', function()
+    for _, data in ipairs{
+        {0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7}, {0x43, 0x80}, '\67\247',
+        {300}} do
+      local ok, message = pcall(event.SystemExclusiveEvent, 0, data)
+      expect(ok).to.be_false()
+      expect(message:find('must be 0-127, got', 1, true) ~= nil).to.be_true()
+    end
+    expect(pcall(event.SystemExclusiveEvent, 0, {0, 0x7F})).to.be_true()
+    expect(pcall(event.SystemExclusiveEvent, 0)).to.be_true()
+  end)
+
+  it('should be kept as it is in a file even if invalid', function()
+    for _, hex in ipairs{'00 F0 04 F0 43 80 F7', '05 F0 03 43 F7 81'} do
+      local sysex = read_events(hex .. END_OF_TRACK)[1]
+      expect(#sysex.data).to.be_equal_to(3)
+      expect(written(sysex)).to.be_equal_to(hex)
+      expect(read_events(hex .. END_OF_TRACK, {lenient = true})[1] == sysex)
+        .to.be_true()
+      local copy = sysex:clone()
+      expect(copy == sysex).to.be_true()
+      expect(written(copy)).to.be_equal_to(hex)
+      copy.data[1] = 1
+      expect(copy == sysex).to.be_false()
+    end
+  end)
 end)
 
 describe('System messages', function()
