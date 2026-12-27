@@ -48,6 +48,7 @@ describe('Note names', function()
     end
     for _, name in ipairs{
       '', 'C', 'H4', 'C#b4', 'C4 ', 'Cb-1', 'G#9', '4', 'C--1', 'C99999',
+      'C1537228672809129301',
     } do
       expect(fails(midi.note_number, name)).to.be_true()
     end
@@ -112,7 +113,18 @@ describe('Transposing', function()
     expect(numbers(200, 'drop')).to.be_equal_to('')
     expect(fails(track.transpose, track, 0, {out_of_range = 'x'}))
       .to.be_true()
-    expect(fails(track.transpose, track, 0.5)).to.be_true()
+    for _, semitones in ipairs{0.5, 1e17, -1e17, math.huge, '1'} do
+      expect(fails(track.transpose, track, semitones,
+        {out_of_range = 'octave'})).to.be_true()
+    end
+  end)
+
+  it('should not leave a prefix without its text', function()
+    local result = Track{
+      event.PrefixAssignmentEvent(0, 3), on(0, 0, 120, 1), off(1, 0, 120, 0),
+      event.TextEvent(0, 'a'), END(0),
+    }:transpose(20, {out_of_range = 'drop'})
+    expect(result == Track{event.TextEvent(1, 'a'), END(0)}).to.be_true()
   end)
 
   it('should transpose key signatures when asked to', function()

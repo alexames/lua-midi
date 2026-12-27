@@ -39,7 +39,7 @@ local function _middle_octave(options)
   local octave = options and options.middle_c_octave or 4
   assert(type(octave) == 'number' and octave % 1 == 0,
     'The octave of middle C must be a whole number')
-  return octave
+  return math.floor(octave)  -- an integer where Lua has them
 end
 
 --- Get the name of a note.
@@ -70,6 +70,9 @@ function note_number(name, options)
   local letter, accidentals, octave = name:match('^([A-Ga-g])([#b]*)(%-?%d+)$')
   if not letter or accidentals:find('#') and accidentals:find('b') then
     error(compat.format('Invalid note name: %s', name), 2)
+  end
+  if #octave > 4 or #accidentals > 127 then  -- would overflow
+    error(compat.format('Note %s is out of range', name), 2)
   end
   local shift = accidentals:find('b') and -#accidentals or #accidentals
   local number = SEMITONES[letter:upper()] + shift

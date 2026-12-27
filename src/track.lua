@@ -425,15 +425,19 @@ Track = class 'Track' {
   --   * `out_of_range`: what to do with notes that would leave the range
   --     0-127: `'error'` (default) raises an error, `'octave'` moves them
   --     back by as many octaves as needed, `'clamp'` gives them the lowest or
-  --     highest number, and `'drop'` leaves them out.
+  --     highest number, and `'drop'` leaves them out. Moved notes can overlap
+  --     others of the same pitch; see `Track.from_notes`. Without the notes
+  --     that are left out, a MIDI Channel Prefix may last until later text.
   --   * `key_signatures`: true to transpose key signature events as well. Of
-  --     two equivalent keys, the one with fewer sharps or flats is used.
+  --     two equivalent keys, the one with fewer sharps or flats is used. Keys
+  --     with 6 stay sharp or flat, and whole octaves change nothing.
   -- @return Track A new track
   -- @raise error if a note would leave the range 0-127, by default
   transpose = function(self, semitones, options)
     options = options or {}
-    assert(type(semitones) == 'number' and semitones % 1 == 0,
-      'Semitones must be a whole number')
+    assert(type(semitones) == 'number' and semitones % 1 == 0
+      and semitones >= -0xFFFF and semitones <= 0xFFFF,
+      'Semitones must be a whole number within 65535')
     local out_of_range = options.out_of_range or 'error'
     assert(OUT_OF_RANGE[out_of_range],
       "out_of_range must be 'error', 'octave', 'clamp' or 'drop'")
@@ -461,7 +465,11 @@ Track = class 'Track' {
 
     local kept = {}
     for _, entry in ipairs(entries) do
-      if not entry.is_dropped then table.insert(kept, entry) end
+      -- Prefix events are added again below where they are needed.
+      if not entry.is_dropped
+          and entry.event.class ~= midi_event.PrefixAssignmentEvent then
+        table.insert(kept, entry)
+      end
     end
     table.insert(kept,
       {tick = self:get_length(), event = EndOfTrackEvent(0)})
