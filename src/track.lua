@@ -198,6 +198,73 @@ local function _restore_routing(entries)
   return restored
 end
 
+--- Get the number of the note of an event.
+-- @local
+local function _note_number(event)
+  local number = event.note_number
+  -- It may be a member of an enum.
+  return type(number) == 'table' and llx.tointeger(number) or number
+end
+
+-- Settings that apply to all tracks
+local IS_SHARED_SETTING = {
+  [midi_event.SetTempoEvent] = true,
+  [midi_event.TimeSignatureEvent] = true,
+  [midi_event.KeySignatureEvent] = true,
+}
+
+-- Controllers that hold the notes sounding when they are pressed
+local IS_PEDAL = {[64] = true, [66] = true, [69] = true}
+
+--- Follow the channel events at the tick where one group of tracks ends and
+-- the next one starts.
+-- The order of two of them on one port and channel matters, unless one is a
+-- note and the other is a note with another number, or a note is followed
+-- by something that is neither a note nor a pedal.
+-- @return table State with methods to add an entry that ends a group, with
+--   the index of its track, and to get the last track with an entry that
+--   has to come before another one, or 0
+-- @local
+local function _new_seam()
+  -- Track indexes by address: of notes by number, and of other events
+  local notes, others = {}, {}
+
+  local function get_address(entry)
+    return entry.port * 16 + entry.event.channel
+  end
+
+  local function is_note(event)
+    return event.class == midi_event.NoteBeginEvent
+      or event.class == midi_event.NoteEndEvent
+  end
+
+  return {
+    add = function(_, entry, index)
+      local address, event = get_address(entry), entry.event
+      if is_note(event) then
+        notes[address] = notes[address] or {}
+        local number = _note_number(event)
+        notes[address][number] = math.max(notes[address][number] or 0, index)
+      else
+        others[address] = math.max(others[address] or 0, index)
+      end
+    end,
+
+    last_before = function(_, entry)
+      local event = entry.event
+      if not event.channel then return 0 end
+      local address = get_address(entry)
+      local last, ended = others[address] or 0, notes[address] or {}
+      if is_note(event) then
+        last = math.max(last, ended[_note_number(event)] or 0)
+      elseif IS_PEDAL[playback_state.controller_number(event) or -1] then
+        for _, index in pairs(ended) do last = math.max(last, index) end
+      end
+      return last
+    end,
+  }
+end
+
 --- Pair the note on and note off events among a track's entries.
 -- A note off ends the oldest sounding note of its port, channel and number.
 -- @return table Array of {on=, off=} entries by start; off is nil for a
@@ -214,10 +281,7 @@ local function _pair_notes(entries)
     end
     local is_on = event.class == midi_event.NoteBeginEvent
     if is_on or event.class == midi_event.NoteEndEvent then
-      local note_number = event.note_number
-      if type(note_number) == 'table' then  -- a member of an enum
-        note_number = llx.tointeger(note_number)
-      end
+      local note_number = _note_number(event)
       local key = (port * 16 + event.channel) * 128 + note_number
       local queue = sounding[key] or {first = 1}
       sounding[key] = queue
@@ -507,12 +571,12 @@ Track = class 'Track' {
   end,
 
   --- Join groups of tracks that play together.
-  -- Tracks are joined with those of the same index in the group before.
   -- Simultaneous events are played in the order of the tracks, so what ends
-  -- one group must not be in a later track than what starts the next.
-  -- Events other than notes and text at the end of a group therefore go to
-  -- the first track. A note has to stay in one track, so if a group starts
-  -- with a note that just ended in a later track, its tracks are moved down.
+  -- one group must not be in a later track than what starts the next where
+  -- their order matters. Channel events have to stay with their notes, so
+  -- the tracks of the next group are moved down if needed; see `_new_seam`.
+  -- Tempo, signatures and system messages at the end of a group go to the
+  -- first track.
   -- @param parts table Array of {tracks=, length=, settings=}. `length` is
   --   that of the group, and `settings` an optional array of events to add
   --   at its start.
@@ -521,12 +585,11 @@ Track = class 'Track' {
   _join = function(parts)
     local joined = {}
     local offset = 0
-    -- By port, channel and number, the last track with a note at the offset
-    local ending = {}
+    local seam = _new_seam()
 
     local function add(index, entry)
       for i = #joined + 1, index do joined[i] = {} end
-      table.insert(joined[index], entry)
+      if entry then table.insert(joined[index], entry) end
     end
 
     for i, part in ipairs(parts) do
@@ -538,49 +601,55 @@ Track = class 'Track' {
       local groups, shift = {}, 0
       for j, track in ipairs(part.tracks) do
         local entries = _record_routing(_entries(track))
-        local track_length = track:get_length()
-        for _, pair in ipairs(_pair_notes(entries)) do
-          pair.on.key = pair.key
-          if pair.off then
-            pair.off.key = pair.key
-          elseif not is_last then
-            table.insert(entries, {
-              tick = track_length,
-              port = pair.port,
-              key = pair.key,
-              event = midi_event.NoteEndEvent(
-                0, pair.on.event.channel, pair.on.event.note_number, 0),
-            })
+        if not is_last then
+          local track_length = track:get_length()
+          for _, pair in ipairs(_pair_notes(entries)) do
+            if not pair.off then
+              table.insert(entries, {
+                tick = track_length,
+                port = pair.port,
+                event = midi_event.NoteEndEvent(
+                  0, pair.on.event.channel, pair.on.event.note_number, 0),
+              })
+            end
           end
         end
         for _, entry in ipairs(entries) do
           if entry.tick > 0 then break end
-          if entry.key and ending[entry.key] then
-            shift = math.max(shift, ending[entry.key] - j)
-          end
+          shift = math.max(shift, seam:last_before(entry) - j)
         end
         groups[j] = entries
       end
 
-      if part.length > 0 then ending = {} end
+      if part.length > 0 then seam = _new_seam() end
       local at_end = {}
       for j, entries in ipairs(groups) do
-        local index = j + shift
+        add(j + shift)
         for _, entry in ipairs(entries) do
           local event = entry.event
-          local is_at_end = entry.tick == part.length
+          local class = event.class
+          local is_at_end = entry.tick == part.length and not is_last
           entry.tick = entry.tick + offset
-          if i > 1 and (event.class == midi_event.SetSequenceNumberEvent
-              or event.class == midi_event.SMPTEOffsetEvent) then
-            -- Only allowed at the start
-          elseif is_at_end and not is_last and index > 1 and not entry.key
-              and not midi_event.TextMetaEvent:__isinstance(event) then
-            table.insert(at_end, entry)
-          else
-            if is_at_end and entry.key then
-              ending[entry.key] = math.max(ending[entry.key] or 0, index)
+          if class == midi_event.PortChannelPrefixEvent
+              or class == midi_event.PrefixAssignmentEvent
+              or i > 1 and (class == midi_event.SetSequenceNumberEvent
+                or class == midi_event.SMPTEOffsetEvent) then
+            -- The former are added again below where they are needed, and
+            -- the latter are only allowed at the start.
+          elseif event.channel then
+            if is_at_end then seam:add(entry, j + shift) end
+            add(j + shift, entry)
+          elseif IS_SHARED_SETTING[class]
+              or not midi_event.MetaEvent:__isinstance(event) then
+            if is_at_end and j > 1 then
+              entry.prefix = nil  -- would apply to text of the first track
+              table.insert(at_end, entry)
+            else
+              -- The first track is where tempo and signatures belong.
+              add(IS_SHARED_SETTING[class] and j or j + shift, entry)
             end
-            add(index, entry)
+          else
+            add(j + shift, entry)
           end
         end
       end
@@ -591,7 +660,8 @@ Track = class 'Track' {
     local tracks = llx.List{}
     for _, entries in ipairs(joined) do
       table.insert(entries, {tick = offset, event = EndOfTrackEvent(0)})
-      table.insert(tracks, Track.from_absolute(_restore_routing(entries)))
+      table.insert(tracks,
+        Track.from_absolute(_restore_routing(_sorted(entries))))
     end
     return tracks
   end,

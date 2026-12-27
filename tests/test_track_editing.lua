@@ -187,8 +187,52 @@ describe('Joining files', function()
     for tick, e in result:to_format_0().tracks[1]:absolute_events() do
       if tick == 100 then table.insert(kinds, e.class.__name) end
     end
-    expect(table.concat(kinds, ' ')).to.be_equal_to('ControllerChangeEvent '
-      .. 'TimeSignatureEvent NoteEndEvent NoteBeginEvent')
+    expect(table.concat(kinds, ' ')).to.be_equal_to('TimeSignatureEvent '
+      .. 'NoteEndEvent ControllerChangeEvent NoteBeginEvent')
+  end)
+
+  it('should not hold notes with a pedal', function()
+    local pedal = event.ControllerChangeEvent
+    local function kinds_at_seam(a)
+      local kinds = {}
+      for tick, e in a:loop(2):to_format_0().tracks[1]:absolute_events() do
+        if tick == 100 and e.channel then
+          table.insert(kinds, e.class.__name)
+        end
+      end
+      return table.concat(kinds, ' ')
+    end
+    local hand = Track{on(50, 0, 60, 9), off(50, 0, 60, 0)}
+    expect(kinds_at_seam(file(1, 100,
+      Track{pedal(0, 0, 64, 127), pedal(90, 0, 64, 0), END(10)}, hand)))
+      .to.be_equal_to('NoteEndEvent ControllerChangeEvent')
+    expect(kinds_at_seam(file(1, 100, Track{END(100)},
+      Track{on(50, 0, 60, 9), off(50, 0, 60, 0), pedal(0, 0, 64, 127)})))
+      .to.be_equal_to('NoteEndEvent ControllerChangeEvent')
+  end)
+
+  it('should only move tracks down if needed', function()
+    local a = file(1, 100, Track{tempo(0, 1), on(0, 0, 60, 1),
+      off(100, 0, 60, 0)}, Track{on(0, 0, 64, 1), off(100, 0, 64, 0)},
+      Track{})
+    expect(#a:loop(5).tracks).to.be_equal_to(3)
+    a = file(1, 100, Track{tempo(0, 1), on(0, 0, 60, 1), off(50, 0, 60, 0)},
+      Track{on(50, 0, 60, 1), off(50, 0, 60, 0)})
+    local looped = a:loop(3)
+    expect(#looped.tracks).to.be_equal_to(4)
+    local count = 0
+    for _, e in ipairs(looped.tracks[1].events) do
+      if e.class == tempo then count = count + 1 end
+    end
+    expect(count).to.be_equal_to(3)
+  end)
+
+  it('should not move a prefix to another track', function()
+    local a = file(1, 100, Track{text(10, 'marker'), END(90)},
+      Track{on(0, 0, 60, 9), off(100, 0, 60, 0), prefix(0, 3), text(0, 'x')})
+    for _, e in ipairs(a:loop(2).tracks[1].events) do
+      expect(e.class == prefix).to.be_false()
+    end
   end)
 
   it('should not be affected by settings at the end of a file', function()
