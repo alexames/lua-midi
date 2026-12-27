@@ -5,7 +5,7 @@ local unit = require 'llx.unit'
 
 local midi = require 'lua-midi'
 local event = midi.event
-local Track = midi.Track
+local MidiFile, Track = midi.MidiFile, midi.Track
 local on, off = event.NoteBeginEvent, event.NoteEndEvent
 local prefix, END = event.PrefixAssignmentEvent, event.EndOfTrackEvent
 local text, name = event.TextEvent, event.TrackInstrumentNameEvent
@@ -292,6 +292,229 @@ describe('Merging', function()
 
   it('should keep the length of a track that ends in a prefix', function()
     expect(Track.merge{Track{prefix(7, 3)}}:get_length()).to.be_equal_to(7)
+  end)
+end)
+
+describe('Text without a prefix', function()
+  local sysex, port = event.SystemExclusiveEvent, event.PortChannelPrefixEvent
+  local clock = event.TimingClockEvent
+
+  it('should go before what has one, whatever is between them', function()
+    local first = Track{prefix(0, 3), sysex(0, {1})}
+    for _, between in ipairs{
+      {}, {clock(0)}, {sysex(0, {2, 2})}, {sysex(0, {2, 2}), clock(0)},
+    } do
+      local second = Track(between)
+      local expected = Track{name(0, 'Lead'), prefix(0, 3), sysex(0, {1})}
+      for _, e in ipairs(between) do expected.events:insert(e) end
+      expected.events:insert(END(0))
+      second.events:insert(name(0, 'Lead'))
+      expect_track(Track.merge{first, second}, expected)
+      -- A port that nothing is sent to does not count.
+      second.events:insert(1, port(0, 0))
+      expect_track(Track.merge{first, second}, expected)
+    end
+  end)
+
+  it('should keep what is sent in order', function()
+    -- The second message has no prefix, but must not go before the first.
+    expect_track(Track.merge{
+      Track{prefix(0, 3), text(0, 'a'), sysex(0, {1}), text(0, 'b')},
+      Track{port(0, 1), sysex(0, {2, 2}), text(0, 'c')},
+      Track{prefix(0, 4), text(0, 'd'), sysex(0, {3, 3, 3})},
+    }, Track{
+      text(0, 'c'), prefix(0, 3), text(0, 'a'), sysex(0, {1}), text(0, 'b'),
+      port(0, 1), sysex(0, {2, 2}), prefix(0, 4), text(0, 'd'), port(0, 0),
+      sysex(0, {3, 3, 3}), END(0)})
+    -- A Port event stays behind such a message too.
+    local track = Track{prefix(0, 3), sysex(0, {1}), on(0, 0, 60, 1),
+      port(0, 1), text(0, 'a'), on(0, 1, 60, 1), END(0)}
+    expect_track(track:filter(function(e) return e.channel ~= 0 end), Track{
+      text(0, 'a'), prefix(0, 3), sysex(0, {1}), port(0, 1), on(0, 1, 60, 1),
+      END(0)})
+  end)
+
+  it('should not get one that a message can do without', function()
+    expect_track(Track.merge{
+      Track{prefix(0, 3), text(0, 'a')}, Track{sysex(0, {1}), text(0, 'b')},
+    }, Track{sysex(0, {1}), text(0, 'b'), prefix(0, 3), text(0, 'a'), END(0)})
+    expect_track(Track.merge{
+      Track{prefix(0, 3), text(0, 'a')}, Track{sysex(0, {1})},
+    }, Track{sysex(0, {1}), prefix(0, 3), text(0, 'a'), END(0)})
+  end)
+
+  it('should not go to the track of a channel through format 0', function()
+    local song = MidiFile{format = 1, ticks = 96, tracks = {
+      Track{prefix(0, 3), sysex(0, {1}), END(0)},
+      Track{port(0, 0), name(0, 'Lead'), on(0, 0, 60, 1), off(9, 0, 60, 0),
+        END(0)}}}
+    local tracks = song:to_format_0():to_format_1().tracks
+    expect(#tracks).to.be_equal_to(2)
+    expect_track(tracks[1], Track{name(0, 'Lead'), END(9)})
+    expect_track(tracks[2], Track{prefix(0, 3), sysex(0, {1}),
+      on(0, 0, 60, 1), off(9, 0, 60, 0), END(0)})
+  end)
+end)
+
+describe('Port events', function()
+  local port, tempo = event.PortChannelPrefixEvent, event.SetTempoEvent
+  local sysex = event.SystemExclusiveEvent
+
+  it('should be left out when merging if they make no difference', function()
+    -- Port 0 is the default, and only what is sent needs one.
+    expect_track(Track.merge{
+      Track{port(0, 0), on(0, 0, 60, 1), off(9, 0, 60, 0), END(0)},
+      Track{port(0, 1), text(0, 'a'), on(0, 1, 61, 1), off(9, 1, 61, 0),
+        END(0)},
+      Track{port(0, 1), on(5, 2, 62, 1), port(0, 1), off(4, 2, 62, 0),
+        port(2, 2), END(0)},
+    }, Track{
+      on(0, 0, 60, 1), port(0, 1), text(0, 'a'), on(0, 1, 61, 1),
+      on(5, 2, 62, 1), port(4, 0), off(0, 0, 60, 0), port(0, 1),
+      off(0, 1, 61, 0), off(0, 2, 62, 0), END(2),
+    })
+    expect_track(Track.merge{Track{port(3, 1), END(0)}}, Track{END(3)})
+    expect_track(Track.merge{Track{port(0, {}), sysex(1, {1}), END(0)}},
+      Track{sysex(1, {1}), END(0)})
+    -- The last one before something that is sent counts.
+    expect_track(Track.merge{Track{
+      port(0, 1), port(0, 2), sysex(0, {1}), port(0, 1), port(0, 2),
+      sysex(0, {2, 2}), port(0, 1), port(1, 0), sysex(0, {3}), END(0)}},
+      Track{port(0, 2), sysex(0, {1}), sysex(0, {2, 2}), port(1, 0),
+        sysex(0, {3}), END(0)})
+  end)
+
+  it('should also count if they are plain meta events', function()
+    local track = Track{event.MetaEvent(0, {1}, 0x21), on(0, 0, 60, 1),
+      port(0, 0), on(0, 0, 61, 1), END(0)}
+    expect_track(Track.merge{track}, Track{
+      port(0, 1), on(0, 0, 60, 1), port(0, 0), on(0, 0, 61, 1), END(0)})
+    track = Track{event.MetaEvent(0, {3}, 0x20), text(0, 'a'), END(0)}
+    expect_track(track:insert(0, text(0, 'b')), Track{
+      text(0, 'b'), prefix(0, 3), text(0, 'a'), END(0)})
+  end)
+
+  it('should not pile up when splitting and merging', function()
+    local track = Track{
+      tempo(0), on(0, 0, 60, 1), port(0, 1), on(0, 1, 61, 1), port(9, 0),
+      off(0, 0, 60, 0), port(0, 1), off(0, 1, 61, 0), END(0)}
+    local parts = track:split_channels()
+    expect(#parts).to.be_equal_to(3)
+    expect_track(parts[1], Track{tempo(0), END(9)})
+    expect_track(parts[2], Track{on(0, 0, 60, 1), off(9, 0, 60, 0), END(0)})
+    expect_track(parts[3], Track{
+      port(0, 1), on(0, 1, 61, 1), off(9, 1, 61, 0), END(0)})
+    for _ = 1, 3 do
+      expect_track(Track.merge(parts), track)
+      parts = Track.merge(parts):split_channels()
+    end
+  end)
+end)
+
+describe('Editing', function()
+  local program, tempo = event.ProgramChangeEvent, event.SetTempoEvent
+  local function no_notes(e) return not e.note_number end
+
+  it('should not give a prefix to text without one', function()
+    -- The note that ended the prefix is gone, or moves behind the text.
+    local track = Track{prefix(0, 3), on(0, 0, 60, 1), text(1, 'a'),
+      off(8, 0, 60, 0), END(0)}
+    expect_track(track:filter(no_notes), Track{text(1, 'a'), END(8)})
+    expect_track(track:slice(0, 5, {notes = 'drop'}),
+      Track{text(1, 'a'), END(4)})
+    expect_track(Track{prefix(5, 3), on(0, 0, 60, 1), text(1, 'a'),
+      off(8, 0, 60, 0), END(0)}:quantize(10), Track{
+        text(6, 'a'), on(4, 0, 60, 1), off(9, 0, 60, 0), END(0)})
+  end)
+
+  it('should not let an unused prefix reach later text', function()
+    local track = Track{prefix(0, 3), on(9, 3, 60, 1), off(5, 3, 60, 0), END(0)}
+    expect_track(track:insert(5, text(0, 'a')), Track{
+      text(5, 'a'), on(4, 3, 60, 1), off(5, 3, 60, 0), END(0)})
+    -- Both of these events would come to apply to the text.
+    track = Track{prefix(0, 4), prefix(0, 3), on(0, 0, 60, 1), text(1, 'a'),
+      off(8, 0, 60, 0), END(0)}
+    expect_track(track:filter(no_notes), Track{text(1, 'a'), END(8)})
+  end)
+
+  it('should keep a prefix that is added for later text', function()
+    local track = Track{text(5, 'a'), END(0)}
+    expect_track(track:insert(0, prefix(0, 3)), Track{
+      prefix(0, 3), text(5, 'a'), END(0)})
+    expect_track(track:insert(0, {text(0, 'b'), prefix(0, 4), prefix(1, 3)}),
+      Track{text(0, 'b'), prefix(0, 4), prefix(1, 3), text(4, 'a'), END(0)})
+    expect_track(track:insert(0, Track{prefix(0, 3), END(0)}), Track{
+      prefix(0, 3), text(5, 'a'), END(0)})
+    -- The text of the track gets the one of the added text, as nothing ends it.
+    expect_track(track:insert(0, {prefix(0, 3), text(0, 'b')}), Track{
+      prefix(0, 3), text(0, 'b'), text(5, 'a'), END(0)})
+    -- These are only for what is added with them.
+    expect_track(track:insert(0, {prefix(0, 3), text(9, 'b')}), Track{
+      text(5, 'a'), prefix(4, 3), text(0, 'b'), END(0)})
+    expect_track(track:insert(0, {prefix(0, 3), on(9, 3, 60, 1)}), Track{
+      text(5, 'a'), on(4, 3, 60, 1), END(0)})
+    local message = event.SystemExclusiveEvent(9, {1})
+    expect_track(track:insert(0, {prefix(0, 3), message}), Track{
+      text(5, 'a'), prefix(4, 3), event.SystemExclusiveEvent(0, {1}), END(0)})
+  end)
+
+  it('should call a function with the events themselves', function()
+    local plain = event.MetaEvent(7, {1}, 0x21)
+    local track = Track{plain, on(0, 0, 60, 1), event.MetaEvent(0, {3}, 0x20),
+      END(0)}
+    local events = {}
+    track:filter(function(e) table.insert(events, e) return true end)
+    expect(#events).to.be_equal_to(3)
+    for i, e in ipairs(events) do
+      expect(rawequal(e, track.events[i])).to.be_true()
+    end
+    expect_track(track:filter(function(e) return e ~= plain end), Track{
+      on(7, 0, 60, 1), prefix(0, 3), END(0)})
+  end)
+
+  it('should keep the prefix of other text', function()
+    -- Nothing can end it for the text after that.
+    local track = Track{prefix(0, 3), text(0, 'a'), tempo(0),
+      on(0, 0, 60, 1), text(1, 'b'), off(1, 0, 60, 0), prefix(0, 4), END(0)}
+    expect_track(track:filter(no_notes), Track{prefix(0, 3), text(0, 'a'),
+      tempo(0), text(1, 'b'), prefix(1, 4), END(0)})
+    -- Another channel event still ends it.
+    track = Track{prefix(0, 3), text(0, 'a'), on(0, 0, 60, 1),
+      program(1, 1, 5), text(0, 'b'), off(1, 0, 60, 0), END(0)}
+    expect_track(track:filter(no_notes), Track{
+      prefix(0, 3), text(0, 'a'), program(1, 1, 5), text(0, 'b'), END(1)})
+  end)
+
+  it('should not move events without a reason', function()
+    local sequencer = event.SequencerSpecificEvent
+    -- A prefix event without a channel applies to nothing.
+    local empty = event.PrefixAssignmentEvent(0, {})
+    local track = Track{empty, text(0, 'a'), tempo(0), empty, END(0)}
+    expect_track(track:filter(function() return true end), track)
+    expect_track(track:insert(0, {}), track)
+    local sysex = event.SystemExclusiveEvent
+    track = Track{empty, text(0, 'a'), empty, prefix(0, 3), text(0, 'b'),
+      sysex(0, {1}), on(1, 0, 60, 1), sysex(0, {2}), text(0, 'c'),
+      off(1, 0, 60, 0), END(0)}
+    expect_track(track:filter(function() return true end), track)
+    expect_track(track:insert(0, {}), track)
+    track = Track{
+      prefix(0, 3), name(0, 'Bass'), tempo(0), event.TimeSignatureEvent(0),
+      prefix(0, 4), sequencer(0, {1}), event.PortChannelPrefixEvent(0, 1),
+      event.KeySignatureEvent(0), on(0, 3, 40, 1), text(0, 'a'), tempo(0),
+      off(5, 3, 40, 0), END(0)}
+    expect_track(track:filter(function() return true end), track)
+    expect_track(track:quantize(1), track)
+    expect_track(track:slice(0), track)
+    expect_track(track:map_notes(function(note) return note end), track)
+    expect_track(track:insert(5, {}), track)
+  end)
+
+  it('should move text without a prefix no further than needed', function()
+    local track = Track{prefix(0, 3), text(0, 'a'), tempo(0)}
+      :insert(0, {text(0, 'b'), event.KeySignatureEvent(0)})
+    expect_track(track, Track{tempo(0), text(0, 'b'), prefix(0, 3),
+      text(0, 'a'), event.KeySignatureEvent(0), END(0)})
   end)
 end)
 

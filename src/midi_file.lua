@@ -1178,7 +1178,8 @@ MidiFile = class 'MidiFile' {
 
   --- Change the notes of every track and leave everything else as it is; see
   -- `Track:map_notes`. The notes of a track are written before the function
-  -- gets those of the next one.
+  -- gets those of the next one; see `quantize` for tracks that play the same
+  -- notes.
   -- @function MidiFile:map_notes
   -- @param transform function Called with a `Note` and the index of its
   --   track; returns a `Note`, or nil to leave the note out
@@ -1195,6 +1196,10 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Move the notes of every track towards a grid; see `Track:quantize`.
+  -- Each track is changed on its own. Where several play the same pitch of a
+  -- channel, a note of one can come to end a note of another too early. To
+  -- take care of these notes together, convert the file to format 0 first;
+  -- see `to_format_0`.
   -- @function MidiFile:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings
@@ -1207,7 +1212,8 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Change the number of ticks per quarter note, keeping the timing.
-  -- See `Track:scale_ticks` for how ticks are rounded.
+  -- See `Track:scale_ticks` for how ticks are rounded, and `quantize` for
+  -- tracks that play the same notes.
   -- @function MidiFile:change_resolution
   -- @param ticks number New number of ticks per quarter note
   -- @return MidiFile A new MIDI file
@@ -1229,7 +1235,8 @@ MidiFile = class 'MidiFile' {
 
   --- Multiply the ticks of every event by a factor; see
   -- `Track:scale_ticks`. The tempo stays the same, so a factor of 2 makes the
-  -- file last twice as long.
+  -- file last twice as long. See `quantize` for tracks that play the same
+  -- notes.
   -- @function MidiFile:scale_ticks
   -- @param factor number Positive factor
   -- @return MidiFile A new MIDI file
