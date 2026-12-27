@@ -149,12 +149,26 @@ describe('Quantizing overlapping notes of one pitch', function()
     expect(result == Track{
       on(100, 0, 60, 1), off(20, 0, 61, 7), off(10, 0, 60, 0),
       off(0, 0, 60, 7), END(0)}).to.be_true()
-    -- It need not follow a note that is left out.
+    -- It need not follow a note that is left out, or one of another pitch.
     result = Track{
-      on(60, 0, 60, 1), off(10, 0, 60, 0), off(10, 0, 60, 7),
-      on(10, 0, 60, 2), off(60, 0, 60, 0)}:quantize(100)
+      on(60, 0, 61, 3), on(0, 0, 60, 1), off(10, 0, 60, 0), off(10, 0, 60, 7),
+      on(10, 0, 60, 2), off(60, 0, 60, 0), off(20, 0, 61, 0)}:quantize(100)
     expect(result == Track{
-      off(80, 0, 60, 7), on(20, 0, 60, 2), off(60, 0, 60, 0), END(0)})
+      off(80, 0, 60, 7), on(20, 0, 61, 3), on(0, 0, 60, 2), off(60, 0, 60, 0),
+      off(50, 0, 61, 0), END(0)}).to.be_true()
+    -- It follows the end of the note before the ones that are left out.
+    result = Track{
+      on(95, 0, 60, 1), on(95, 0, 60, 2), off(1, 0, 60, 3), off(1, 0, 60, 4),
+      off(0, 0, 60, 5), off(0, 0, 60, 6), on(0, 0, 60, 7)}:quantize(100)
+    expect(result == Track{
+      on(100, 0, 60, 1), off(96, 0, 60, 3), off(0, 0, 60, 5),
+      off(0, 0, 60, 6), on(4, 0, 60, 7), END(0)}).to.be_true()
+  end)
+
+  it('should ignore notes that are left out', function()
+    expect(Track{
+      on(2, 0, 60, 1), on(2, 0, 60, 2), on(1, 0, 60, 3), off(0, 0, 60, 4),
+    }:quantize(100) == Track{on(0, 0, 60, 2), on(0, 0, 60, 3), END(0)})
       .to.be_true()
   end)
 end)
@@ -191,6 +205,12 @@ describe('Scaling the ticks of overlapping notes of one pitch', function()
 
   it('should keep the order of what does not come together', function()
     expect(track:scale_ticks(1) == track).to.be_true()
+    -- The notes overlap, but do not meet where the first one ends.
+    local overlapping = Track{
+      on(0, 0, 60, 1), on(50, 0, 60, 2),
+      event.ControllerChangeEvent(50, 0, 64, 127), off(0, 0, 60, 0),
+      off(50, 0, 60, 0), END(0)}
+    expect(overlapping:scale_ticks(1) == overlapping).to.be_true()
     local touching = Track{
       on(0, 0, 60, 1), on(5, 0, 60, 2), off(0, 0, 60, 0), END(5)}
     expect(touching:scale_ticks(2) == Track{
@@ -204,12 +224,52 @@ describe('Scaling the ticks of overlapping notes of one pitch', function()
 
   it('should keep the prefix of text', function()
     local prefix, text = event.PrefixAssignmentEvent, event.TextEvent
+    -- The first note off ends the prefix, so it is not moved.
     expect(Track{
       on(0, 0, 60, 1), on(96, 0, 60, 2), prefix(0, 5), text(0, 'five'),
       off(2, 0, 60, 0), text(9, 'all'), off(93, 0, 60, 0)}:scale_ticks(0.1)
       == Track{
-        on(0, 0, 60, 1), off(10, 0, 60, 0), prefix(0, 5), text(0, 'five'),
-        on(0, 0, 60, 2), text(1, 'all'), off(9, 0, 60, 0), END(0)})
+        on(0, 0, 60, 1), on(10, 0, 60, 2), prefix(0, 5), text(0, 'five'),
+        off(0, 0, 60, 0), text(1, 'all'), off(9, 0, 60, 0), END(0)})
+      .to.be_true()
+    -- Here two are moved, but not past the prefix.
+    expect(Track{
+      on(0, 0, 60, 1), on(5, 0, 60, 2), on(90, 0, 60, 3), prefix(0, 5),
+      text(0, 'five'), on(1, 0, 60, 4), text(0, 'all'), off(1, 0, 60, 5),
+      off(1, 0, 60, 6), off(100, 0, 60, 7), off(0, 0, 60, 8)}:scale_ticks(0.1)
+      == Track{
+        on(0, 0, 60, 1), on(1, 0, 60, 2), on(9, 0, 60, 3), prefix(0, 5),
+        text(0, 'five'), off(0, 0, 60, 5), off(0, 0, 60, 6), on(0, 0, 60, 4),
+        text(0, 'all'), off(10, 0, 60, 7), off(0, 0, 60, 8), END(0)})
+      .to.be_true()
+  end)
+
+  it('should only move the ends of notes that come to meet', function()
+    local port = event.PortChannelPrefixEvent
+    local pan = event.ControllerChangeEvent(0, 0, 10, 9)
+    -- Two notes start where the first two end.
+    expect(Track{
+      on(0, 0, 60, 1), on(2, 0, 60, 2), on(0, 0, 60, 3), off(0, 0, 60, 4),
+      off(1, 0, 60, 5)}:scale_ticks(0.1) == Track{
+        on(0, 0, 60, 1), on(0, 0, 60, 2), off(0, 0, 60, 4), off(0, 0, 60, 5),
+        on(0, 0, 60, 3), END(0)}).to.be_true()
+    -- The first note ends before the second one starts already.
+    expect(Track{
+      on(95, 0, 60, 1), off(2, 0, 60, 2), on(3, 0, 60, 3), on(2, 0, 60, 4),
+      off(2, 0, 60, 5), on(3, 0, 60, 6)}:scale_ticks(0.1) == Track{
+        on(10, 0, 60, 1), off(0, 0, 60, 2), on(0, 0, 60, 3), off(0, 0, 60, 5),
+        on(0, 0, 60, 4), on(1, 0, 60, 6), END(0)}).to.be_true()
+    -- Another event keeps its port.
+    expect(Track{
+      on(0, 0, 60, 1), on(96, 0, 60, 2), port(0, 1), pan, port(0, 0),
+      off(2, 0, 60, 3), off(100, 0, 60, 4)}:scale_ticks(0.1) == Track{
+        on(0, 0, 60, 1), off(10, 0, 60, 3), on(0, 0, 60, 2), port(0, 1), pan,
+        port(0, 0), off(10, 0, 60, 4), END(0)}).to.be_true()
+    -- The notes have different channels.
+    expect(Track{
+      on(95, 0, 60, 1), on(0, 1, 60, 2), off(2, 0, 60, 3)}:scale_ticks(0.1)
+      == Track{
+        on(10, 0, 60, 1), on(0, 1, 60, 2), off(0, 0, 60, 3), END(0)})
       .to.be_true()
   end)
 end)

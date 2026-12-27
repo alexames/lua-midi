@@ -330,33 +330,42 @@ local function _pair_notes(entries)
 end
 
 --- Put note offs ahead of later notes that they have come to meet.
--- Where a note overlapped the next one with its key, and ticks have changed
+-- Where a note overlapped a later one with its key, and ticks have changed
 -- so that it ends when that one starts, its note off has to come first.
--- After the note on, a device could take it to end both.
+-- After the note on, a device could take it to end both. The note offs with
+-- that key in between go along, to keep their order.
 -- @param entries table Array of entries in order of their new ticks
 -- @param note_pairs table The notes among them, with their former ticks; see
 --   `_pair_notes`
--- @return table Array of the same entries. Those that are only information
---   in the file keep their place, and so what a MIDI Channel Prefix applies
---   to.
+-- @return table Array of the same entries
 -- @local
 local function _ends_first(entries, note_pairs)
-  for i, entry in ipairs(entries) do entry.index = i end
+  -- Number the groups of entries at one tick. A MIDI Channel Prefix event
+  -- starts a new one, as it would apply to other text if note offs, which
+  -- end its effect, were moved past it.
+  local group, tick = 0, nil
+  for i, entry in ipairs(entries) do
+    if entry.tick ~= tick
+        or entry.event.class == midi_event.PrefixAssignmentEvent then
+      group, tick = group + 1, entry.tick
+    end
+    entry.index, entry.group = i, group
+  end
+
   local is_moved = {}
   local ends_before = {}  -- the note offs to put before a note on, last first
-  -- By key and tick: the next note `on`, its former tick `start`, and
+  -- By key and group: the next note `on`, its former tick `start`, and
   -- `limit`, the note on that note offs have to come before
   local by_key = {}
   for i = #note_pairs, 1, -1 do
     local pair = note_pairs[i]
     local on, off = pair.on, pair.off
     if not on.is_dropped then
-      local ticks = by_key[pair.key] or {}
-      by_key[pair.key] = ticks
-      local at_end = off and ticks[off.tick]
+      local groups = by_key[pair.key] or {}
+      by_key[pair.key] = groups
+      local at_end = off and groups[off.group]
       if at_end then
         if at_end.start < pair.finish then at_end.limit = at_end.on end
-        -- Note offs before one that is moved are too, to keep their order.
         local limit = at_end.limit
         if limit and limit.index < off.index then
           is_moved[off] = true
@@ -364,31 +373,19 @@ local function _ends_first(entries, note_pairs)
           table.insert(ends_before[limit], off)
         end
       end
-      local at_start = ticks[on.tick] or {}
-      ticks[on.tick] = at_start
+      local at_start = groups[on.group] or {}
+      groups[on.group] = at_start
       at_start.on, at_start.start = on, pair.start
     end
   end
 
   if next(is_moved) == nil then return entries end
 
-  local sent = {}  -- in the new order
-  for _, entry in ipairs(entries) do
-    local ends = ends_before[entry] or {}
-    for i = #ends, 1, -1 do table.insert(sent, ends[i]) end
-    if not is_moved[entry] and not _is_information(entry.event) then
-      table.insert(sent, entry)
-    end
-  end
   local ordered = {}
-  local sent_count = 0
-  for i, entry in ipairs(entries) do
-    if _is_information(entry.event) then
-      ordered[i] = entry
-    else
-      sent_count = sent_count + 1
-      ordered[i] = sent[sent_count]
-    end
+  for _, entry in ipairs(entries) do
+    local ends = ends_before[entry]
+    for i = ends and #ends or 0, 1, -1 do table.insert(ordered, ends[i]) end
+    if not is_moved[entry] then table.insert(ordered, entry) end
   end
   return ordered
 end
@@ -911,10 +908,12 @@ Track = class 'Track' {
   -- the next note of the same pitch, and left out where that note starts at
   -- the same tick. A note that overlaps the next one of the same pitch ends
   -- no later than that one does, as a note off cannot tell which of them it
-  -- ends, and ends first if that one now starts when it ends. Other events
-  -- stay in place, but a note off that ends no note of the track stays
-  -- between the same notes of its pitch, and MIDI Port and Channel Prefix
-  -- events are added where moved notes need them.
+  -- ends. If that one now starts when it ends, it ends first.
+  --
+  -- Other events stay in place, but a note off that ends no note of the track
+  -- stays between the same notes of its pitch. MIDI Port and Channel Prefix
+  -- events are added where moved notes need them. Without the notes that are
+  -- moved away, a Channel Prefix may last until later text.
   -- @function Track:quantize
   -- @param grid number Grid spacing in ticks
   -- @param options table Optional settings: `strength`, how far to move
@@ -993,8 +992,8 @@ Track = class 'Track' {
   --- Multiply the ticks of every event by a factor.
   -- Absolute ticks are rounded, so errors do not add up, but a note shorter
   -- than a new tick can get a length of 0. Events keep their order, except
-  -- that a note that overlapped the next one of its pitch ends first if that
-  -- one now starts when it ends.
+  -- that a note that overlapped a later one of its pitch ends first if that
+  -- one now starts when it ends, and so do those that end before it.
   -- @function Track:scale_ticks
   -- @param factor number Positive factor
   -- @return Track A new track
