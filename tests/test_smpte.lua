@@ -264,6 +264,40 @@ describe('SMPTERoundTripTests', function()
     expect(tpf).to.be_equal_to(40)
   end)
 
+  it('should write fields that were assigned', function()
+    local original = MidiFile()
+    original:set_smpte_timing(25, 40)
+    expect(original.ticks.encoded).to.be_equal_to(-25 * 256 + 40)
+    original.ticks.frame_rate = 29.97
+    original.ticks.ticks_per_frame = 80
+    expect(original.ticks.encoded).to.be_equal_to(-29 * 256 + 80)
+    expect(pcall(function() original.ticks.encoded = 1 end)).to.be_false()
+    expect(original:__tobytes():sub(13, 14)).to.be_equal_to('\227\80')
+    expect(write_and_read_back(original) == original).to.be_true()
+    expect(write_and_read_back(original:clone()) == original).to.be_true()
+  end)
+
+  it('should name an invalid frame rate', function()
+    for value, name in pairs{['25'] = '25', [30000 / 1001] = '29.97002997'} do
+      local ok, message = pcall(SmpteDivision, value, 40)
+      expect(ok).to.be_false()
+      expect(message:find('frame rate: ' .. name, 1, true) ~= nil).to.be_true()
+    end
+    expect(select(2, pcall(SmpteDivision)):find('frame rate: nil', 1, true)
+      ~= nil).to.be_true()
+  end)
+
+  it('should not write assigned fields that are invalid', function()
+    for _, fields in ipairs{{60, 40}, {25, 0}, {25, 256}, {25, 1.5}, {},
+        {25}, {'25', 40}} do
+      local file = MidiFile()
+      file:set_smpte_timing(25, 40)
+      file.ticks.frame_rate, file.ticks.ticks_per_frame =
+        fields[1], fields[2]
+      expect(pcall(file.__tobytes, file)).to.be_false()
+    end
+  end)
+
   it('should preserve SMPTE equality through round-trip', function()
     local original = MidiFile()
     original:set_smpte_timing(25, 40)
