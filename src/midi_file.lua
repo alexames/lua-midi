@@ -31,6 +31,7 @@ local compat = require 'llx.compat'
 local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
+local measure_map = require 'lua-midi.measure_map'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
 local validation = require 'lua-midi.validation'
@@ -372,6 +373,25 @@ MidiFile = class 'MidiFile' {
   get_key_signature_map = function(self, pattern)
     return event_map.EventMap(
       midi_event.KeySignatureEvent(0), self:_simultaneous_tracks(pattern))
+  end,
+
+  --- Get the measures over the course of the file.
+  -- The result does not follow later changes to the file.
+  -- @function MidiFile:get_measure_map
+  -- @param pattern number Pattern index (1-based), for format 2 only
+  -- @return MeasureMap Map that converts between ticks and positions in
+  --   measures and beats
+  -- @raise error if the file uses SMPTE time division, which does not
+  --   count ticks per quarter note
+  get_measure_map = function(self, pattern)
+    if self:is_smpte() then
+      error('Files with SMPTE time division have no ticks per quarter note',
+        2)
+    end
+    -- Raises an error for a missing pattern at the caller
+    self:_simultaneous_tracks(pattern)
+    return measure_map.MeasureMap(
+      self.ticks, self:get_time_signature_map(pattern))
   end,
 
   --- Get the length of the file in ticks.

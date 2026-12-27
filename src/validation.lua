@@ -430,20 +430,23 @@ function assert_smpte_seconds(seconds)
   if not valid then error(err, 2) end
 end
 
---- Validate a SMPTE frames value (0-29).
--- Valid for all SMPTE frame rates (24, 25, 29.97, 30 fps).
+--- Validate a SMPTE frames value.
 -- @param frames number The frames value to validate
+-- @param frame_rate number Optional frame rate (24, 25, 29.97 or 30), which
+--   the value has to be below (default 30)
 -- @return boolean True if valid, false otherwise
 -- @return string|nil Error message if invalid
-function validate_smpte_frames(frames)
-  return _validate_integer_range(frames, 'SMPTE frames', 0, 29)
+function validate_smpte_frames(frames, frame_rate)
+  return _validate_integer_range(
+    frames, 'SMPTE frames', 0, math.ceil(frame_rate or 30) - 1)
 end
 
 --- Assert that a SMPTE frames value is valid, throws error if not.
 -- @param frames number The frames value to validate
+-- @param frame_rate number Optional frame rate the value has to be below
 -- @raise error if frames is invalid
-function assert_smpte_frames(frames)
-  local valid, err = validate_smpte_frames(frames)
+function assert_smpte_frames(frames, frame_rate)
+  local valid, err = validate_smpte_frames(frames, frame_rate)
   if not valid then error(err, 2) end
 end
 
