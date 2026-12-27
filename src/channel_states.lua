@@ -8,7 +8,7 @@
 -- @usage
 -- -- Look up how the channels are set at a tick
 -- for channel, port, state in song:get_channel_states(960):channels() do
---   print(channel, state.program,
+--   print(port, channel, state.program,
 --     state.controllers[midi.controller.volume.value])
 -- end
 --
@@ -72,8 +72,7 @@ end
 -- * `pitch_bend`: pitch bend (0-16383), 8192 in the center
 -- * `pressure`: channel pressure (0-127)
 -- * `registered_parameters` and `non_registered_parameters`: tables with the
---   14-bit value of each parameter by its number; see
---   `controller.parameter_changes`
+--   14-bit value of each parameter by its number; see `parameter_changes`
 --
 -- @type ChannelStates
 ChannelStates = class 'ChannelStates' {
@@ -91,7 +90,7 @@ ChannelStates = class 'ChannelStates' {
   --   `get`, in the order of the ports and channels
   -- @usage
   -- for channel, port, state in states:channels() do
-  --   print(channel, port, state.program)
+  --   print(port, channel, state.program)
   -- end
   channels = function(self)
     local addresses = {}
@@ -132,7 +131,7 @@ ChannelStates = class 'ChannelStates' {
   -- controllers too. After a message that resets the device (see
   -- `sysex.is_reset`), nothing is known about the channels of the port.
   -- @function ChannelStates:advance
-  -- @param event TimedEvent Any event; one that sets nothing is ignored
+  -- @param event TimedEvent Any event; one that sets nothing changes no state
   -- @param port number MIDI port it is sent to (default 0)
   advance = function(self, event, port)
     port = port or 0

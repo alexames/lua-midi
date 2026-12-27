@@ -67,7 +67,7 @@ print(song:get_key_signature_map():get(960).sharps_flats)
 
 -- Look up the programs, controllers and pitch bends in effect at a tick
 for channel, port, state in song:get_channel_states(960):channels() do
-  print(channel, state.program, state.pitch_bend,
+  print(port, channel, state.program, state.pitch_bend,
     state.controllers[midi.controller.volume.value])
 end
 

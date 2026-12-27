@@ -192,7 +192,7 @@ describe('Channel states', function()
     expect_state(states_after(control(0, 121, 0)), reset)
     expect_state(states_after(
       program(0, 0, 5), bend(0, 0, 0), pressure(0, 0, 9), control(0, 1, 9),
-      control(0, 33, 9), control(0, 64, 127), control(0, 121, 0)),
+      control(0, 33, 9), control(0, 64, 127), control(0, 121, 5)),
       'program=5 ' .. reset:gsub('cc11=127', '%0 cc33=0'))
     -- Volume, pan, sound controllers, effects and all others stay.
     local states = ChannelStates()
@@ -231,38 +231,44 @@ describe('Channel states', function()
   end)
 
   it('should be forgotten when the device is reset', function()
+    local all = 'bank_msb=1 bank_lsb=2 program=5 pitch_bend=0 pressure=9 '
+      .. 'cc0=1 cc32=2 rpn0=256 nrpn130=384'
     for _, reset in ipairs{
       midi.sysex.gm_reset(), midi.sysex.gs_reset(),
       event.SystemResetEvent(0),
     } do
       local states = ChannelStates()
       local state = states:get(0)
-      local controllers = state.controllers
+      local fields = {}
+      for field, value in pairs(state) do fields[field] = value end
       state.extra = {1}
       for port = 0, 1 do
         for _, e in ipairs{
-          control(0, 0, 1), program(0, 0, 5), bend(0, 0, 0),
-          pressure(0, 0, 9), control(0, 101, 0), control(0, 100, 0),
-          control(0, 6, 2), program(0, 15, 6),
+          control(0, 0, 1), control(0, 32, 2), program(0, 0, 5),
+          bend(0, 0, 0), pressure(0, 0, 9), control(0, 99, 1),
+          control(0, 98, 2), control(0, 6, 3), control(0, 101, 0),
+          control(0, 100, 0), control(0, 6, 2), program(0, 15, 6),
         } do states:advance(e, port) end
       end
-      expect_state(states,
-        'bank_msb=1 program=5 pitch_bend=0 pressure=9 cc0=1 rpn0=256')
+      expect_state(states, all)
       states:advance(reset, 0)
       expect_state(states, '')
       expect_state(states, '', 15)
-      expect_state(states,
-        'bank_msb=1 program=5 pitch_bend=0 pressure=9 cc0=1 rpn0=256', 0, 1)
+      expect_state(states, all, 0, 1)
       expect_state(states, 'program=6', 15, 1)
       -- The state is still followed, and no parameter is selected.
-      expect(rawequal(states:get(0), state)).to.be_true()
       for port = 0, 1 do
         states:advance(control(0, 6, 3), port)
         states:advance(control(0, 7, 4), port)
       end
       expect_state(states, 'cc7=4')
-      expect(controllers[7]).to.be_equal_to(4)
       expect(states:get(0, 1).registered_parameters[0]).to.be_equal_to(384)
+      expect(rawequal(states:get(0), state)).to.be_true()
+      for _, field in ipairs{
+        'controllers', 'registered_parameters', 'non_registered_parameters',
+      } do
+        expect(rawequal(state[field], fields[field])).to.be_true()
+      end
       -- What does not belong to it is left alone.
       expect(state.extra[1]).to.be_equal_to(1)
       states:advance(reset, 1)

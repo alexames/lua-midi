@@ -877,7 +877,7 @@ MidiFile = class 'MidiFile' {
   -- @return ChannelStates The settings
   -- @usage
   -- for channel, port, state in song:get_channel_states(960):channels() do
-  --   print(channel, state.program,
+  --   print(port, channel, state.program,
   --     state.controllers[midi.controller.volume.value])
   -- end
   get_channel_states = function(self, tick, pattern)
