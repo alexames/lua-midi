@@ -224,13 +224,17 @@ end
 -- The returned object supports `read(n)`, returning nil at the end, and
 -- `seek()`, returning the current offset.
 -- @param bytes string The data to read
--- @return table A reader positioned at the start of the string
-function string_reader(bytes)
-  local position = 0
+-- @param offset number Offset to start at (default 0)
+-- @param finish number Offset to stop before (default: the end)
+-- @return table A reader positioned at the offset
+function string_reader(bytes, offset, finish)
+  local position = offset or 0
+  finish = finish or #bytes
   return {
     read = function(_, n)
-      if position >= #bytes and n > 0 then return nil end
-      local result = string.sub(bytes, position + 1, position + n)
+      if position >= finish and n > 0 then return nil end
+      local result =
+        string.sub(bytes, position + 1, math.min(position + n, finish))
       position = position + #result
       return result
     end,

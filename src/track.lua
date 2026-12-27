@@ -629,7 +629,8 @@ Track = class 'Track' {
   --- Read a Track from the given file handle.
   -- Expects the 'MTrk' chunk header at the current file position.
   -- @param file file A binary input file handle
-  -- @param options table Optional; see `MidiFile.read`
+  -- @param options table Optional; see `MidiFile.read`. A lenient read relies
+  --   on the length of the track and gives no warnings.
   -- @return Track A Track object populated with parsed events
   -- @raise error if 'MTrk' header is missing or track is malformed
   read = function(file, options)
@@ -639,27 +640,34 @@ Track = class 'Track' {
 
   --- Read the events of a track up to its End of Track event.
   -- Bytes after that event, such as padding, are not part of the track.
-  -- @param data string The events, possibly followed by other data
+  -- @param reader table Reader of `midi_io.string_reader`
+  -- @param finish number Offset the events end before
   -- @param options table Optional; see `MidiFile.read`
-  -- @param warn function Optional, called with a message for each value a
-  --   lenient read repairs
+  -- @param recovery table Optional, for a lenient read: `warn`, a function
+  --   called with a message for each repaired value, and `is_end`, one
+  --   called with the offset before each event, and with the offsets before
+  --   and after it and the event once it is read. It returns whether the
+  --   track ends before that event.
   -- @return Track A Track object populated with parsed events
   -- @return number Offset of the first byte after the events read
   -- @return string|nil Why a lenient read ended early, nil if it did not
   -- @local
-  _read_events = function(data, options, warn)
+  _read_events = function(reader, finish, options, recovery)
     local track = Track()
     local context = _new_context()
     context.lenient = options and options.lenient
-    context.warn = warn
-    local reader = midi_io.string_reader(data)
-    local offset = 0
+    context.warn = recovery and recovery.warn
+    local is_end = recovery and recovery.is_end
+    local offset = reader:seek()
     local function read_events()
       -- An event running past the end of the data raises an EOF error.
-      while offset < #data do
+      while offset < finish do
+        if is_end and is_end(offset) then return end
         local event = midi_event.Event.read(reader, context)
+        local next_offset = reader:seek()
+        if is_end and is_end(offset, next_offset, event) then return end
         table.insert(track.events, event)
-        offset = reader:seek()
+        offset = next_offset
         if _is_end(event) then return end
       end
     end
@@ -670,7 +678,8 @@ Track = class 'Track' {
     -- Keeps the events before one that is unreadable
     local ok, message = pcall(read_events)
     if ok then return track, offset end
-    return track, offset, tostring(message)
+    -- Without the place in the source that raised it
+    return track, offset, (tostring(message):gsub('^.-:%d+: ', ''))
   end,
 
   --- Read a track chunk whose 'MTrk' identifier is already consumed.
@@ -682,7 +691,9 @@ Track = class 'Track' {
     local track_byte_length = midi_io.readUInt32be(file)
     local read = options and options.lenient
       and midi_io.readAvailable or midi_io.readBytes
-    local track = Track._read_events(read(file, track_byte_length), options)
+    local data = read(file, track_byte_length)
+    local track =
+      Track._read_events(midi_io.string_reader(data), #data, options)
     return track
   end,
 

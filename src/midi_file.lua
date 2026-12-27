@@ -143,36 +143,61 @@ end
 
 --- Find the next track chunk by its header.
 -- The bytes 'MTrk' may occur in other data, so they have to be followed by
--- a length below 16 MiB.
+-- a length below 16 MiB, or by the 0xFFFFFFFF of one that was never set.
 -- @return number|nil Position of the chunk
 -- @local
 local function _find_track(data, position)
-  return (string.find(data, 'MTrk\0', position, true))
-end
-
---- Follow the chunks from a position to the next track.
--- @return number|nil Position of the track, or the one after the end of
---   the data; nil if the position does not hold a chunk that fits the data
--- @local
-local function _follow_chunks(data, position)
-  while position <= #data do
-    if string.sub(data, position, position + 3) == 'MTrk' then
+  while true do
+    position = string.find(data, 'MTrk', position, true)
+    if not position then return nil end
+    local length = _uint32_at(data, position + 4)
+    if length and (length < 0x1000000 or length == 0xFFFFFFFF) then
       return position
     end
-    local length = _uint32_at(data, position + 4)
-    if not length or not string.find(data, '^[%w ][%w ][%w ][%w ]', position)
-    then
-      return nil
-    end
-    position = position + 8 + length
+    position = position + 4
   end
-  return position == #data + 1 and position or nil
+end
+
+--- Create a function that follows chunks from a position to the next track.
+-- It returns the position of the track, or the one after the end of the
+-- data; nil if the position does not hold a chunk that fits the data.
+-- Results are kept, so that no chunk is followed twice.
+-- @local
+local function _chunk_follower(data)
+  local results = {}  -- by position; false for nil
+  return function(position)
+    local visited = {}
+    local result
+    while true do
+      if results[position] ~= nil then
+        result = results[position]
+        break
+      end
+      table.insert(visited, position)
+      if position == #data + 1
+          or string.sub(data, position, position + 3) == 'MTrk' then
+        result = position
+        break
+      end
+      local length = _uint32_at(data, position + 4)
+      if not length
+          or not string.find(data, '^[ -~][ -~][ -~][ -~]', position) then
+        result = false
+        break
+      end
+      position = position + 8 + length
+    end
+    for _, visited_position in ipairs(visited) do
+      results[visited_position] = result
+    end
+    return result or nil
+  end
 end
 
 --- Read the tracks of a damaged file.
--- The length of a track is only trusted if another chunk or the end of the
--- data follows it. Otherwise the track lasts until its End of Track event
--- or the next track.
+-- Tracks are read event by event until their End of Track event, the header
+-- of another track or an unreadable event. Their length is only relied on
+-- where that agrees with what is found.
 -- @param data string Everything after the header chunk
 -- @param tracks_count number Number of tracks the header declares
 -- @param options table See `MidiFile.read`
@@ -181,62 +206,113 @@ end
 -- @local
 local function _read_tracks_leniently(data, tracks_count, options, warnings)
   local tracks = llx.List{}
-  local position = _follow_chunks(data, 1) or _find_track(data, 1)
+  local follow_chunks = _chunk_follower(data)
 
-  while #tracks < tracks_count and position and position <= #data do
+  local function warn(message, index)
+    table.insert(warnings, {track = index, message = message})
+  end
+
+  -- Find the track after a position, which should hold a chunk.
+  local function next_track(position)
+    local found = follow_chunks(position)
+    if not found then
+      warn('Skipped data that is not a chunk')
+      found = _find_track(data, position)
+    end
+    return found
+  end
+
+  -- Read the track with a header at a position; returns the position of
+  -- the next one.
+  local function read_track(position, length)
     local index = #tracks + 1
+    local is_last = index == tracks_count
+    local start = position + 8
+    local declared = start + length  -- the position after the track
+    local is_followed = follow_chunks(declared) ~= nil
+    local header = _find_track(data, start)
+
+    -- Where a last track ends by its length, unless more of it turns up
+    local ending
+    local events_read = 0
+
+    local function is_end(offset, next_offset, event)
+      local at, next_at = offset + 1, next_offset and next_offset + 1
+      while header and header < at do header = _find_track(data, at) end
+      if not event then
+        if at == declared and is_last and length > 0 and not is_followed then
+          ending = {
+            offset = offset, events = events_read, warnings = #warnings}
+        end
+        return at == header or at == declared and is_followed
+      end
+      events_read = events_read + 1
+      -- Text or other data can hold what looks like a header.
+      return header ~= nil and header < next_at
+        and (event.channel ~= nil or next_at > declared)
+    end
+
+    local finish = is_followed and declared - 1 or #data
+    local track, offset, problem = midi_track.Track._read_events(
+      midi_io.string_reader(data, start - 1, finish), finish, options, {
+        warn = function(message) warn(message, index) end,
+        is_end = is_end,
+      })
+    table.insert(tracks, track)
+
+    local last = track.events[#track.events]
+    local is_complete = last ~= nil
+      and last.class == midi_event.EndOfTrackEvent
+    if ending and not is_complete then
+      -- What follows is only part of the track if it leads to its end.
+      while #track.events > ending.events do table.remove(track.events) end
+      while #warnings > ending.warnings do table.remove(warnings) end
+      offset, problem = ending.offset, nil
+    end
+    local after = offset + 1
+    if problem then
+      warn('Track ends at an unreadable event: ' .. problem, index)
+      if is_last then return nil end
+      -- A length that is too long can hide other tracks.
+      local hidden = _find_track(data, after)
+      if is_followed and not (hidden and hidden < declared
+          and follow_chunks(hidden + 8 + _uint32_at(data, hidden + 4))) then
+        return follow_chunks(declared)
+      end
+      return hidden
+    end
+
+    if is_complete and after < declared and declared <= #data + 1 then
+      -- What is left should be padding.
+      local hidden = _find_track(data, after)
+      if not hidden or hidden >= declared then
+        if is_last then return nil end
+        return next_track(declared)
+      end
+    elseif after == declared then
+      if is_last then
+        if not is_complete and declared <= #data and not is_followed then
+          warn('Ignored data after a track without an end', index)
+        end
+        return nil
+      end
+      return next_track(declared)
+    end
+    warn('Track has a wrong length', index)
+    if is_last then return nil end
+    return follow_chunks(after) or _find_track(data, after)
+  end
+
+  local position = tracks_count > 0 and next_track(1) or nil
+  while #tracks < tracks_count and position do
     local length = _uint32_at(data, position + 4)
     if not length then break end
-    local start = position + 8
-
-    -- Repairs are only reported for the reading that is kept.
-    local function read(finish)
-      local messages = {}
-      local track, offset, problem = midi_track.Track._read_events(
-        string.sub(data, start, finish), options,
-        function(message) table.insert(messages, message) end)
-      if problem then
-        table.insert(messages, 'Track ends at an unreadable event: ' .. problem)
-      end
-      local last = track.events[#track.events]
-      return {
-        track = track,
-        messages = messages,
-        next = start + offset,
-        is_complete = last ~= nil
-          and last.class == midi_event.EndOfTrackEvent,
-      }
-    end
-
-    local after = _follow_chunks(data, start + length)
-    local result
-    if after then
-      result = read(start + length - 1)
-    else
-      local limit = (_find_track(data, start) or #data + 1) - 1
-      result = read(math.min(start + length - 1, limit))
-      if not result.is_complete then
-        local longer = read(limit)
-        if longer.is_complete then result = longer end
-      end
-      after = _find_track(data, result.next)
-      -- What follows the last track does not matter.
-      if start + length - 1 > #data or index < tracks_count
-          or result.next > start + length then
-        table.insert(result.messages, 1, 'Track has a wrong length')
-      end
-    end
-
-    table.insert(tracks, result.track)
-    for _, message in ipairs(result.messages) do
-      table.insert(warnings, {track = index, message = message})
-    end
-    position = after
+    position = read_track(position, length)
   end
 
   if #tracks < tracks_count then
-    table.insert(warnings, {message = compat.format(
-      'Expected %d tracks, found %d', tracks_count, #tracks)})
+    warn(compat.format(
+      'Expected %d tracks, found %d', tracks_count, #tracks))
   end
   return tracks
 end
