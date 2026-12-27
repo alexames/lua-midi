@@ -173,17 +173,46 @@ describe('Track names', function()
 
   it('should be read from the first name', function()
     expect(Track():get_name()).to.be_nil()
-    expect(Track{event.TextEvent(0, 'a'), note}:get_name()).to.be_nil()
+    expect(Track{
+      event.TextEvent(0, 'a'), event.TrackInstrumentNameEvent(0, 'b'), note}
+      :get_name()).to.be_nil()
     expect(Track{note, name(5, 'Bass'), name(0, 'b')}:get_name())
       .to.be_equal_to('Bass')
     expect(Track{name(0, '')}:get_name()).to.be_equal_to('')
+    expect(Track{name(0, ' a\0b ')}:get_name()).to.be_equal_to(' a\0b ')
   end)
 
   it('should not be those of channels if there is another', function()
-    local track = Track{prefix(0, 3), name(0, 'Bass'), note}
+    local track = Track{
+      prefix(0, 3), name(0, 'Bass'), prefix(0, 4), name(0, 'Lead'), note}
     expect(track:get_name()).to.be_equal_to('Bass')
     track.events:insert(name(0, 'Song'))
     expect(track:get_name()).to.be_equal_to('Song')
+    -- A prefix lasts until the next channel event.
+    track = Track{
+      prefix(0, 3), name(0, 'Bass'), event.PortChannelPrefixEvent(0, 1),
+      event.SystemExclusiveEvent(0, {1}), name(0, 'Slap'),
+      event.ProgramChangeEvent(0, 3, 32), name(0, 'Song')}
+    expect(track:get_name()).to.be_equal_to('Song')
+  end)
+
+  it('should stay the same in a part of the track', function()
+    local track = Track{
+      name(0, 'Song'), name(0, 'by me'), prefix(0, 3), name(0, 'Bass'),
+      name(0, 'Slap'), note, name(9, 'Coda'), event.TextEvent(9, 'end')}
+    for _, start in ipairs{1, 9, 10} do
+      expect(track:slice(start):get_name()).to.be_equal_to('Song')
+    end
+    local END = event.EndOfTrackEvent
+    expect(track:slice(10) == Track{
+      name(0, 'Song'), prefix(0, 3), name(0, 'Bass'), note,
+      event.TextEvent(8, 'end'), END(0)}).to.be_true()
+    track:set_name('My Song')
+    expect(track:slice(10):get_name()).to.be_equal_to('My Song')
+    -- Instruments can change.
+    local instrument = event.TrackInstrumentNameEvent
+    expect(Track{instrument(0, 'a'), instrument(1, 'b')}:slice(5)
+      == Track{instrument(0, 'b'), END(0)}).to.be_true()
   end)
 
   it('should be changed in place', function()
@@ -191,17 +220,26 @@ describe('Track names', function()
     track:set_name('Bass')
     expect(track == Track{note, name(5, 'Bass'), name(0, 'b')}).to.be_true()
     expect(track:get_name()).to.be_equal_to('Bass')
+    track:set_name('')
+    expect(track:get_name()).to.be_equal_to('')
   end)
 
   it('should be added at the start', function()
-    local track = Track()
+    local track, other = Track(), Track()
     track:set_name('a')
+    other:set_name('b')
     expect(track == Track{name(0, 'a')}).to.be_true()
 
     local number = event.SetSequenceNumberEvent(0, 7)
     track = Track{number, event.TextEvent(9, 'b')}
     track:set_name('a')
     expect(track == Track{number, name(0, 'a'), event.TextEvent(9, 'b')})
+      .to.be_true()
+
+    -- The other events keep their times.
+    track = Track{event.TextEvent(9, 'b'), note}
+    track:set_name('a')
+    expect(track == Track{name(0, 'a'), event.TextEvent(9, 'b'), note})
       .to.be_true()
 
     track = Track{prefix(0, 3), name(0, 'Bass'), note}
@@ -212,10 +250,14 @@ describe('Track names', function()
   end)
 
   it('should be strings', function()
-    for _, invalid in ipairs{5, {65}, true} do
-      expect(pcall(Track().set_name, Track(), invalid)).to.be_false()
+    local track = Track{note}
+    for _, invalid in ipairs{5, {65}, true, 'none'} do
+      if invalid == 'none' then invalid = nil end
+      local ok, message = pcall(function() track:set_name(invalid) end)
+      expect(ok).to.be_false()
+      expect(message:find('Name must be a string', 1, true)).to.be_truthy()
     end
-    expect(pcall(Track().set_name, Track())).to.be_false()
+    expect(track == Track{note}).to.be_true()
   end)
 end)
 

@@ -237,8 +237,12 @@ function events_in_effect(entries, start)
     elseif NAMES[class] then
       -- With a channel prefix it names the instrument of that channel only.
       -- Names go first, so that the settings of channels end the prefix.
-      set(NAMES[class] .. '/' .. entry.track .. '/' .. (entry.prefix or ''),
-        entry, order - #entries, {entry.event})
+      -- Tracks are called by their first name, which others only add to.
+      local key =
+        NAMES[class] .. '/' .. entry.track .. '/' .. (entry.prefix or '')
+      if class ~= midi_event.SequenceNameEvent or not settings[key] then
+        set(key, entry, order - #entries, {entry.event})
+      end
     elseif entry.event.channel then
       follow_channel_event(entry, order)
     end

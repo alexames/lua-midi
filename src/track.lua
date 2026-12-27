@@ -546,9 +546,10 @@ Track = class 'Track' {
   end,
 
   --- Get the name of the track.
-  -- In the first track of a file, this is the name of the whole song. A name
-  -- with a MIDI Channel Prefix is that of a channel, and is only used if
-  -- there is no other.
+  -- This is the first one if there are several. In the first track of a file
+  -- whose tracks play together, it is the name of the whole song. A name with
+  -- a MIDI Channel Prefix is that of a channel, and is only used if there is
+  -- no other.
   -- @return string|nil The name, or nil if the track has none
   get_name = function(self)
     local own, first = self:_find_name()
@@ -557,8 +558,10 @@ Track = class 'Track' {
   end,
 
   --- Set the name of the track.
-  -- This changes the track itself. Names with a MIDI Channel Prefix, which
-  -- are those of channels, are left alone.
+  -- This changes the track itself: its first name, or if it has none, one is
+  -- added at the start. Names with a MIDI Channel Prefix, which are those of
+  -- channels, are left alone.
+  -- @function Track:set_name
   -- @param name string The name
   set_name = function(self, name)
     assert(type(name) == 'string', 'Name must be a string')
@@ -998,9 +1001,10 @@ Track = class 'Track' {
   --     repeated there: tempo, time and key signature, track and instrument
   --     name, and for each channel the program with its bank, controllers,
   --     parameters (RPN and NRPN), pitch bend and channel pressure. System
-  --     exclusive messages are not repeated. Instrument names are repeated
-  --     for each MIDI Channel Prefix. The last prefix also applies to later
-  --     text if no channel event lies between them.
+  --     exclusive messages are not repeated. Of several track names the first
+  --     is repeated, see `get_name`. Names are repeated for each MIDI Channel
+  --     Prefix. The last prefix also applies to later text if no channel
+  --     event lies between them.
   -- @return Track A new track
   slice = function(self, start, finish, options)
     return Track._slice_together({self}, start, finish, options)[1]
