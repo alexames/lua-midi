@@ -149,6 +149,26 @@ local function _read_riff(file, options)
   end
 end
 
+--- Put a MIDI file into a RIFF container; the counterpart of `_read_riff`.
+-- @param bytes string Contents of a MIDI file
+-- @return string Contents of a RIFF MIDI (.rmi) file
+-- @local
+local function _to_riff(bytes)
+  local parts = {}
+  local buffer = {
+    write = function(_, s) table.insert(parts, s) end
+  }
+  -- Chunks are padded to an even length, which their own size leaves out.
+  local padding = string.rep('\0', #bytes % 2)
+  buffer:write('RIFF')
+  midi_io.writeUInt32le(buffer, #'RMIDdata' + 4 + #bytes + #padding)
+  buffer:write('RMIDdata')
+  midi_io.writeUInt32le(buffer, #bytes)
+  buffer:write(bytes)
+  buffer:write(padding)
+  return table.concat(parts)
+end
+
 --- Get the big-endian 32-bit integer at a position of a string.
 -- @return number|nil The integer, or nil if the string ends before it
 -- @local
@@ -1021,15 +1041,18 @@ MidiFile = class 'MidiFile' {
   -- @function MidiFile:write
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
+  -- @param options table Optional settings. With `riff = true` the file is
+  --   written in a RIFF container, which .rmi files have.
   -- @raise error if format validation fails or the file cannot be written
   -- @usage
   -- song:write('output.mid')
+  -- song:write('output.rmi', {riff = true})
   -- -- or with file handle
   -- local f = io.open('output.mid', 'wb')
   -- song:write(f)
   -- f:close()
-  write = function(self, file_or_filename)
-    local bytes = self:__tobytes()
+  write = function(self, file_or_filename, options)
+    local bytes = self:__tobytes(options)
     if type(file_or_filename) == 'string' then
       with(assert(io.open(file_or_filename, 'wb')), function(file)
         midi_io.writeBytes(file, bytes)
@@ -1079,14 +1102,17 @@ MidiFile = class 'MidiFile' {
 
   --- Returns the binary contents of the MIDI file as a Lua string.
   -- Useful for in-memory manipulation or network transmission.
+  -- @function MidiFile:__tobytes
+  -- @param options table Optional; see `write`
   -- @return string Binary MIDI file data
-  __tobytes = function(self)
+  __tobytes = function(self, options)
     local buffer = {}
     local file = {
       write = function(_, s) table.insert(buffer, s) end
     }
     self:_write_file(file)
-    return table.concat(buffer)
+    local bytes = table.concat(buffer)
+    return options and options.riff and _to_riff(bytes) or bytes
   end,
 }
 

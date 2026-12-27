@@ -302,6 +302,43 @@ describe('RIFF files', function()
     expect(pcall(MidiFile.from_bytes, 'RIFF\4\0\0\0WAVE')).to.be_false()
     expect(pcall(MidiFile.from_bytes, 'RIFF\4\0\0\0RMID')).to.be_false()
   end)
+
+  it('should be written with an even length', function()
+    -- The header takes 14 bytes, that of the track 8, the text event 4 and
+    -- its text (5 if the text is longer than 127 bytes), and the end 4.
+    for text, sizes in pairs{
+      ['ab'] = '2C 00 00 00 52 4D 49 44 64 61 74 61 20 00 00 00',
+      ['abc'] = '2E 00 00 00 52 4D 49 44 64 61 74 61 21 00 00 00',
+      [string.rep('x', 300)] =
+        '58 01 00 00 52 4D 49 44 64 61 74 61 4B 01 00 00',
+    } do
+      local file =
+        MidiFile{format = 0, tracks = {Track{event.TextEvent(0, text)}}}
+      local data = file:__tobytes()
+      local riff = file:__tobytes{riff = true}
+      expect(to_hex(riff:sub(1, 20))).to.be_equal_to('52 49 46 46 ' .. sizes)
+      expect(riff:sub(21)).to.be_equal_to(data .. ('\0'):rep(#data % 2))
+      expect(file:__tobytes{} == data).to.be_true()
+
+      expect(MidiFile.from_bytes(riff):__tobytes()).to.be_equal_to(data)
+      local copy, warnings = MidiFile.from_bytes(riff, {lenient = true})
+      expect(copy:__tobytes()).to.be_equal_to(data)
+      expect(#warnings).to.be_equal_to(0)
+    end
+  end)
+
+  it('should be written to a path', function()
+    local path = os.tmpname()
+    local file = MidiFile{tracks = {Track{event.TextEvent(0, '\r\n\0')}}}
+    file:write(path, {riff = true})
+    local handle = io.open(path, 'rb')
+    local contents = handle:read('*a')
+    handle:close()
+    local copy = MidiFile.read(path)
+    os.remove(path)
+    expect(contents).to.be_equal_to(file:__tobytes{riff = true})
+    expect(copy:__tobytes()).to.be_equal_to(file:__tobytes())
+  end)
 end)
 
 describe('Writing to a path', function()
