@@ -19,6 +19,7 @@
 -- end
 
 local llx = require 'llx'
+local arguments = require 'lua-midi.arguments'
 local midi_event = require 'lua-midi.event'
 local playback_state = require 'lua-midi.playback_state'
 local validation = require 'lua-midi.validation'
@@ -111,8 +112,8 @@ ChannelStates = class 'ChannelStates' {
   -- @return table The state, which changes with the events that follow
   get = function(self, channel, port)
     port = port or 0
-    validation.assert_channel(channel)
-    validation.assert_8bit(port, 'Port')
+    arguments.check(validation.validate_channel(channel))
+    arguments.check(validation.validate_8bit(port, 'Port'))
     local address = port * 16 + channel
     local state = self._states[address]
     if not state then
@@ -134,6 +135,8 @@ ChannelStates = class 'ChannelStates' {
   -- @param port number MIDI port it is sent to (default 0)
   advance = function(self, event, port)
     port = port or 0
+    arguments.check(arguments.is_event(event), 'Event expected')
+    arguments.check(validation.validate_8bit(port, 'Port'))
     if event.channel then
       self:_advance_channel(event, port)
     elseif playback_state.resets_most(event) then

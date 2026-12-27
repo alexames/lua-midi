@@ -489,6 +489,28 @@ function assert_smpte_frame_rate(frame_rate)
   if not valid then error(err, 2) end
 end
 
+--- Validate the fields of a SMPTE time division.
+-- @param frame_rate number Frame rate (24, 25, 29.97 or 30)
+-- @param ticks_per_frame number Ticks per frame (1-255)
+-- @return boolean True if valid, false otherwise
+-- @return string|nil Error message if invalid
+function validate_smpte_division(frame_rate, ticks_per_frame)
+  if not validate_smpte_frame_rate(frame_rate) then
+    return false, 'Invalid SMPTE frame rate: ' .. tostring(frame_rate)
+  end
+  return _validate_integer_range(ticks_per_frame, 'Ticks per frame', 1, 255)
+end
+
+--- Assert that the fields of a SMPTE time division are valid, throws error
+-- if not.
+-- @param frame_rate number The frame rate to validate
+-- @param ticks_per_frame number The ticks per frame to validate
+-- @raise error if one of them is invalid
+function assert_smpte_division(frame_rate, ticks_per_frame)
+  local valid, err = validate_smpte_division(frame_rate, ticks_per_frame)
+  if not valid then error(err, 2) end
+end
+
 --- Validate a MIDI ticks-per-quarter-note value (1-32767).
 -- @param ticks number The ticks value to validate
 -- @return boolean True if valid, false otherwise

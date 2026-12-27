@@ -16,6 +16,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
@@ -37,8 +38,6 @@ local C_MAJOR, A_MINOR = 9, 12  -- where the keys without accidentals are
 -- @local
 local function _middle_octave(options)
   local octave = options and options.middle_c_octave or 4
-  assert(type(octave) == 'number' and octave % 1 == 0,
-    'The octave of middle C must be a whole number')
   return math.floor(octave)  -- an integer where Lua has them
 end
 
@@ -49,10 +48,9 @@ end
 --   note 60 (default 4; some manufacturers use 3 or 5)
 -- @return string Name, such as `C#4`
 function note_name(note_number, options)
-  if type(note_number) == 'table' then
-    note_number = llx.tointeger(note_number)
-  end
-  validation.assert_note(note_number)
+  note_number = arguments.enum_value(note_number)
+  arguments.check(validation.validate_note(note_number))
+  arguments.check_pitch_options(options)
   local names = options and options.flats and FLAT_NAMES or SHARP_NAMES
   local octave = math.floor(note_number / 12) - 5 + _middle_octave(options)
   return compat.format('%s%d', names[note_number % 12], octave)
@@ -66,7 +64,8 @@ end
 -- @return number Note number (0-127)
 -- @raise error if the name is not one of a note in that range
 function note_number(name, options)
-  assert(type(name) == 'string', 'Note name must be a string')
+  arguments.check(type(name) == 'string', 'Note name must be a string')
+  arguments.check_pitch_options(options)
   local letter, accidentals, octave = name:match('^([A-Ga-g])([#b]*)(%-?%d+)$')
   if not letter or accidentals:find('#') and accidentals:find('b') then
     error(compat.format('Invalid note name: %s', name), 2)
@@ -88,7 +87,7 @@ end
 -- @param is_minor boolean True for a minor key (default false)
 -- @return string Name, such as `Bb major`
 function key_name(sharps_flats, is_minor)
-  validation.assert_sharps_flats(sharps_flats)
+  arguments.check(validation.validate_sharps_flats(sharps_flats))
   local first = is_minor and A_MINOR or C_MAJOR
   return FIFTHS[first + sharps_flats] .. (is_minor and ' minor' or ' major')
 end
@@ -99,7 +98,7 @@ end
 --   takes it
 -- @raise error if there is no key signature of that name
 function parse_key(name)
-  assert(type(name) == 'string', 'Key name must be a string')
+  arguments.check(type(name) == 'string', 'Key name must be a string')
   local letter, accidental, mode = name:match('^(%a)([#b]?) (%a+)$')
   mode = mode and mode:lower()
   if mode == 'major' or mode == 'minor' then

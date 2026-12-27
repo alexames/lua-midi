@@ -24,6 +24,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local event = require 'lua-midi.event'
 local playback_state = require 'lua-midi.playback_state'
 local validation = require 'lua-midi.validation'
@@ -142,12 +143,6 @@ registered_parameter = llx.enum 'registered_parameter' {
   [6] = 'mpe_configuration',
 }
 
---- Reduce an enum member to its number.
--- @local
-local function _number(value)
-  return type(value) == 'table' and llx.tointeger(value) or value
-end
-
 --- Build control changes from pairs of controller number and value.
 -- Only the first has a delta time.
 -- @local
@@ -161,13 +156,21 @@ local function _controller_events(time_delta, channel, pairs_list)
   return events
 end
 
+--- Check the arguments of `rpn_events` and `nrpn_events`.
+-- @local
+local function _check_parameter(time_delta, channel, parameter, value)
+  arguments.check_at(4, validation.validate_time_delta(time_delta))
+  arguments.check_at(4, validation.validate_channel(channel))
+  arguments.check_at(4, validation.validate_14bit(
+    arguments.enum_value(parameter), 'Parameter number'))
+  arguments.check_at(4, validation.validate_14bit(value, 'Parameter value'))
+end
+
 --- Build the events that set a parameter, then deselect it.
 -- @local
 local function _parameter_events(
     time_delta, channel, msb, lsb, parameter, value)
-  parameter = _number(parameter)
-  validation.assert_14bit(parameter, 'Parameter number')
-  validation.assert_14bit(value, 'Parameter value')
+  parameter = arguments.enum_value(parameter)
   return _controller_events(time_delta, channel, {
     {msb, rshift(parameter, 7)},
     {lsb, band(parameter, 0x7F)},
@@ -188,6 +191,7 @@ end
 -- @param value number 14-bit value (0-16383)
 -- @return List ControllerChangeEvents to add to a track
 function rpn_events(time_delta, channel, parameter, value)
+  _check_parameter(time_delta, channel, parameter, value)
   return _parameter_events(time_delta, channel,
     controller.rpn_msb, controller.rpn_lsb, parameter, value)
 end
@@ -200,6 +204,7 @@ end
 -- @param value number 14-bit value (0-16383)
 -- @return List ControllerChangeEvents to add to a track
 function nrpn_events(time_delta, channel, parameter, value)
+  _check_parameter(time_delta, channel, parameter, value)
   return _parameter_events(time_delta, channel,
     controller.nrpn_msb, controller.nrpn_lsb, parameter, value)
 end
@@ -212,10 +217,12 @@ end
 -- @param value number 14-bit value (0-16383)
 -- @return List Two ControllerChangeEvents to add to a track
 function controller_14bit_events(time_delta, channel, number, value)
-  number = _number(number)
-  validation.assert_controller(number)
-  assert(number < 32, 'Only controllers 0-31 have 14-bit values')
-  validation.assert_14bit(value, 'Controller value')
+  number = arguments.enum_value(number)
+  arguments.check(validation.validate_time_delta(time_delta))
+  arguments.check(validation.validate_channel(channel))
+  arguments.check(validation.validate_controller(number))
+  arguments.check(number < 32, 'Only controllers 0-31 have 14-bit values')
+  arguments.check(validation.validate_14bit(value, 'Controller value'))
   return _controller_events(time_delta, channel, {
     {number, rshift(value, 7)},
     {number + 32, band(value, 0x7F)},
@@ -250,6 +257,7 @@ end
 --   the track has MIDI Port events), `channel`, `is_registered` (false for
 --   an NRPN), `parameter` and `value` (both 14-bit)
 function parameter_changes(track)
+  arguments.check(arguments.is_track(track), 'Track expected')
   local changes = llx.List{}
   local state = playback_state.new_parameter_state()
   local pending = {}  -- by address, changes that lack their low half
@@ -298,6 +306,7 @@ end
 --   the track has MIDI Port events), `channel`, `controller` (0-31) and
 --   `value` (14-bit)
 function controller_14bit_changes(track)
+  arguments.check(arguments.is_track(track), 'Track expected')
   local changes = llx.List{}
   local values, pending = {}, {}
   for tick, current, port in _events_with_ports(track) do
