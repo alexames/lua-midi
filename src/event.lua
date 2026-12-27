@@ -96,13 +96,22 @@ local function _copy_bytes(data)
   return bytes
 end
 
+--- Report something a lenient read had to repair.
+-- @local
+local function _warn(context, message, ...)
+  if context.warn then context.warn(compat.format(message, ...)) end
+end
+
 --- Read a data byte of a channel message.
 -- In a lenient read a byte with its top bit set becomes 127; otherwise it
 -- is returned as it is for validation to reject.
 -- @local
 local function _read_data_byte(file, context, event_byte)
   local byte = event_byte or readUInt8be(file)
-  if byte > 0x7F and context.lenient then return 0x7F end
+  if byte > 0x7F and context.lenient then
+    _warn(context, 'Data byte 0x%02X was read as 127', byte)
+    return 0x7F
+  end
   return byte
 end
 
@@ -251,7 +260,8 @@ Event = class 'Event' {
   --- Read an event from file using running status and registered event types.
   -- @param file file Binary input file handle
   -- @param context table Optional context with previous_command_byte for
-  --   running status, and lenient to tolerate invalid values
+  --   running status, lenient to tolerate invalid values, and warn, a
+  --   function called with a message for each value a lenient read repairs
   -- @return Event The parsed event
   read = function(file, context)
     context = context or { previous_command_byte = 0 }
@@ -272,6 +282,8 @@ Event = class 'Event' {
         return SystemEventType.read(file, time_delta)
       elseif context.lenient then
         -- An undefined message has no known length; keep its status byte.
+        _warn(context, 'Undefined status byte 0x%02X was kept as an escape',
+          command_byte)
         return EscapeEvent(time_delta, { command_byte })
       else
         error(compat.format('Unknown system message: 0x%02X', command_byte))
@@ -952,6 +964,7 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
       end
       local ok, event = pcall(meta_event, time_delta, data)
       if ok then return event end
+      _warn(context, 'Meta event 0x%02X has invalid data', meta_command)
     end
     return MetaEvent(time_delta, data, meta_command)
   end,
