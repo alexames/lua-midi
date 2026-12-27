@@ -584,9 +584,11 @@ describe('Playing files that reset devices together', function()
     expect_merged({song(gs(0)), paused}, track(gs(0)),
       Track{program(14, 0, 4), END(0)})
     -- They can end with a reset, or be played twice.
-    local ended = file(100, Track{volume, gm(9), END(0)})
-    expect_merged({ended, song()}, ended.tracks[1], track())
-    expect_merged({song(), ended}, track(), Track{volume, END(9)})
+    for _, setting in ipairs{volume, program(0, 0, 4)} do
+      local ended = file(100, Track{setting, gm(9), END(0)})
+      expect_merged({ended, song()}, ended.tracks[1], track())
+      expect_merged({song(), ended}, track(), Track{setting, END(9)})
+    end
     local twice = file(100, Track{gs(0), volume, END(50)}):loop(2)
     expect_merged({twice, song()}, twice.tracks[1], track())
     expect_merged({song(gs(0)), twice}, track(gs(0)),
