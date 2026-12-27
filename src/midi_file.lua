@@ -715,6 +715,8 @@ MidiFile = class 'MidiFile' {
   -- @param pattern number Pattern index (1-based), for format 2 only
   -- @return number Duration in seconds
   get_duration = function(self, pattern)
+    -- Raises an error for a missing pattern at the caller
+    self:_simultaneous_tracks(pattern)
     return self:get_tempo_map(pattern)
       :tick_to_seconds(self:get_length(pattern))
   end,
@@ -788,6 +790,8 @@ MidiFile = class 'MidiFile' {
     if type(class) ~= 'table' or not class.get_text then
       error('Class must be one of text events', 2)
     end
+    -- Raises an error for a missing pattern at the caller
+    self:_simultaneous_tracks(pattern)
     local texts, is_listed = llx.List{}, {}
     for seconds, event, tick, track in self:playback_events(pattern) do
       if is_listed[event.class] == nil then

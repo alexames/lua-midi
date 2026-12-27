@@ -46,8 +46,8 @@ end
 
 -- Go through the events of all tracks in the order they are played
 for seconds, event, tick, track, port in song:playback_events() do
-  if event.class == midi.event.NoteBeginEvent then
-    print(seconds, midi.note_name(event.note_number))
+  if event.class == midi.event.ProgramChangeEvent then
+    print(seconds, event.channel, event.new_program_number)
   end
 end
 

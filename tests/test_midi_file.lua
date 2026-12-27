@@ -375,6 +375,8 @@ describe('Texts', function()
     local first = file:get_texts()[1].event
     expect(rawequal(first, file.tracks[1].events[1])).to.be_true()
     expect_texts(MidiFile():get_texts(), {})
+    expect(file:get_texts():map(function(text) return text.text end)
+      :sub(3, 6):concat(' ')).to.be_equal_to('la A li B')
   end)
 
   it('should be of the class that is asked for', function()
@@ -384,6 +386,14 @@ describe('Texts', function()
     expect_texts(file:get_texts(lyric),
       {{'la', 0.25, 50, 2}, {'li', 0.5, 100, 2}, {'', 2, 250, 2}})
     expect_texts(file:get_texts(cue), {})
+    -- Classes derived from the one that is asked for count too.
+    local Verse = llx.class 'Verse' : extends(lyric) {}
+    file.tracks[1].events:insert(Verse(0, 'x'))
+    file.tracks[1].events:insert(marker(0, 'C'))
+    expect_texts(file:get_texts(Verse), {{'x', 1.5, 200, 1}})
+    expect_texts(file:get_texts(lyric), {
+      {'la', 0.25, 50, 2}, {'li', 0.5, 100, 2}, {'x', 1.5, 200, 1},
+      {'', 2, 250, 2}})
     for _, wrong in ipairs{
       NoteBeginEvent, event.MetaEvent, event.SetTempoEvent, {}, 1, 'marker',
     } do
@@ -402,8 +412,19 @@ describe('Texts', function()
       {{'la', 0.25, 50, 2}, {'li', 0.5, 100, 2}, {'', 1.25, 250, 2}})
     expect_texts(file:get_texts(nil, 1),
       {{'Song', 0, 0, 1}, {'A', 0.5, 100, 1}, {'B', 1.5, 200, 1}})
-    expect(pcall(file.get_texts, file)).to.be_false()
-    expect(pcall(file.get_texts, file, lyric, 3)).to.be_false()
+    for _, pattern in ipairs{0, 3, 'x', 'none'} do
+      if pattern == 'none' then pattern = nil end
+      for _, get in ipairs{
+        function() file:get_texts(lyric, pattern) end,
+        function() file:get_duration(pattern) end,
+        function() file:playback_events(pattern) end,
+      } do
+        local ok, message = pcall(get)
+        expect(ok).to.be_false()
+        expect(message:match('test_midi_file%.lua:%d+: Format 2 files need'))
+          .to.be_truthy()
+      end
+    end
   end)
 end)
 
