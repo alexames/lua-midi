@@ -144,19 +144,20 @@ local function _settings_after(file, previous)
   end
   local settings = {}
   local finish = previous:get_length()
-  local tempo = file:get_tempo_map():get_tempo(0)
-  if not is_set[midi_event.SetTempoEvent]
-      and tempo ~= previous:get_tempo_map():get_tempo(finish) then
-    table.insert(settings, midi_event.SetTempoEvent(0, tempo))
-  end
-  if not is_set[midi_event.TimeSignatureEvent] then
-    -- Added even if it does not change, since it starts a measure
-    table.insert(settings, file:get_time_signature_map():get(0))
-  end
-  local key = file:get_key_signature_map():get(0)
-  if not is_set[midi_event.KeySignatureEvent]
-      and key ~= previous:get_key_signature_map():get(finish) then
-    table.insert(settings, key)
+  for _, default in ipairs{
+    midi_event.SetTempoEvent(0),
+    midi_event.TimeSignatureEvent(0),
+    midi_event.KeySignatureEvent(0),
+  } do
+    if not is_set[default.class] then
+      local value = event_map.EventMap(default, file.tracks):get(0)
+      local before = event_map.EventMap(default, previous.tracks):get(finish)
+      -- A time signature is needed even if it does not change, since it
+      -- starts a measure.
+      if value ~= before or default.class == midi_event.TimeSignatureEvent then
+        table.insert(settings, value)
+      end
+    end
   end
   return settings
 end
@@ -522,8 +523,11 @@ MidiFile = class 'MidiFile' {
 
   --- Join files so that each starts where the one before ends.
   -- The first tracks of all files make up the first track of the result, and
-  -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
-  -- signature. The result has the time division of the first file, and
+  -- so on; see `Track.concatenate`. The tracks of a file that starts with a
+  -- note which just ended in a later track are moved down, so that the note
+  -- off does not end the new note. Events other than notes and text at the
+  -- end of a file go to the first track. Every file keeps its tempo, time
+  -- and key signature. The result has the time division of the first file, and
   -- format 0 if all of the files do, otherwise format 1.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
@@ -540,7 +544,7 @@ MidiFile = class 'MidiFile' {
     end
 
     local first = files[1]
-    local converted, track_count = {}, 0
+    local converted = {}
     for i, file in ipairs(files) do
       if file.ticks ~= first.ticks then
         if first:is_smpte() or file:is_smpte() then
@@ -550,30 +554,17 @@ MidiFile = class 'MidiFile' {
       end
       if format == 1 and file:is_format_0() then file = file:to_format_1() end
       converted[i] = file
-      track_count = math.max(track_count, #file.tracks)
     end
 
     local parts = {}
-    for i = 1, track_count do parts[i] = {} end
-    local offset = 0
     for i, file in ipairs(converted) do
-      local length = file:get_length()
-      for j = 1, track_count do
-        table.insert(parts[j], {
-          track = file.tracks[j] or midi_track.Track(),
-          offset = offset,
-          length = length,
-          settings = i > 1 and j == 1
-            and _settings_after(file, converted[i - 1]) or nil,
-        })
-      end
-      offset = offset + length
+      parts[i] = {
+        tracks = file.tracks,
+        length = file:get_length(),
+        settings = i > 1 and _settings_after(file, converted[i - 1]) or nil,
+      }
     end
-
-    local tracks = llx.List{}
-    for i = 1, track_count do
-      table.insert(tracks, midi_track.Track._join(parts[i]))
-    end
+    local tracks = midi_track.Track._join(parts)
     return first:_with_tracks(format, tracks)
   end,
 

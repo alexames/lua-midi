@@ -44,6 +44,18 @@ describe('Inserting', function()
       port(5, 1), off(0, 0, 60, 0), END(0)})
   end)
 
+  it('should find the port next to a prefix', function()
+    local track = Track{prefix(5, 3), event.SystemExclusiveEvent(0, {1}),
+      port(0, 1), END(10)}
+    local notes = track:insert(9, on(0, 0, 60, 1)):get_notes()
+    expect(notes[1].port).to.be_equal_to(1)
+  end)
+
+  it('should accept a track', function()
+    expect_track(Track{text(1, 'a'), END(5)}:insert(2, track),
+      Track{text(1, 'a'), on(1, 0, 60, 1), off(10, 0, 60, 0), END(5)})
+  end)
+
   it('should keep a prefix with its text', function()
     expect_track(track:insert(0, {prefix(0, 3), text(0, 'a')}), Track{
       on(0, 0, 60, 1), prefix(0, 3), text(0, 'a'), off(10, 0, 60, 0), END(5)})
@@ -154,6 +166,52 @@ describe('Joining files', function()
     end
     -- The second time starts a measure, so it needs a time signature.
     expect(#b:loop(2):get_time_signature_map().changes).to.be_equal_to(2)
+  end)
+
+  it('should finish each file before starting the next', function()
+    local shared = file(1, 100,
+      Track{on(0, 0, 60, 9), off(50, 0, 60, 0), END(50)},
+      Track{on(50, 0, 60, 8), off(50, 0, 60, 0),
+        event.ControllerChangeEvent(0, 0, 123, 0)})
+    local result = shared:loop(3)
+    local count = 0
+    for i, track in ipairs(result.tracks) do
+      for _, note in ipairs(track:get_notes()) do
+        count = count + 1
+        expect(note.is_terminated).to.be_true()
+        expect(note.duration).to.be_equal_to(50)
+      end
+    end
+    expect(count).to.be_equal_to(6)
+    local kinds = {}
+    for tick, e in result:to_format_0().tracks[1]:absolute_events() do
+      if tick == 100 then table.insert(kinds, e.class.__name) end
+    end
+    expect(table.concat(kinds, ' ')).to.be_equal_to('ControllerChangeEvent '
+      .. 'TimeSignatureEvent NoteEndEvent NoteBeginEvent')
+  end)
+
+  it('should not be affected by settings at the end of a file', function()
+    local a = file(1, 100, Track{tempo(0, 250000), END(100)},
+      Track{tempo(100, 1000000)})
+    expect(a:loop(2):get_duration()).to.be_equal_to(2 * a:get_duration())
+    a = file(1, 100, Track{END(100)},
+      Track{tempo(100, 1000000), event.TimeSignatureEvent(0, {numerator = 5})})
+    local looped = a:loop(2)
+    expect(looped:get_duration()).to.be_equal_to(2 * a:get_duration())
+    expect(looped:get_time_signature_map():get(100).numerator)
+      .to.be_equal_to(4)
+  end)
+
+  it('should end notes with their own track', function()
+    local a = file(1, 100, Track{on(0, 0, 60, 1), END(10)}, Track{END(100)})
+    expect(a:loop(2).tracks[1]:get_notes()[1].duration).to.be_equal_to(10)
+  end)
+
+  it('should accept a division of 0', function()
+    local a = file(1, 100, Track{END(1)})
+    a.ticks = 0
+    expect(a:loop(2):get_length()).to.be_equal_to(2)
   end)
 
   it('should convert to format 1 if needed', function()

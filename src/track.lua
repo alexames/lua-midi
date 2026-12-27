@@ -430,14 +430,15 @@ Track = class 'Track' {
   end,
 
   --- Add events at a tick.
-  -- They are put after those the track has at that tick, and are sent to the
-  -- MIDI port in effect there unless they include a MIDI Port event. The
-  -- track gets longer if needed.
+  -- They are put after those the track has at that tick, except that text
+  -- goes before text with a MIDI Channel Prefix. They are sent to the MIDI
+  -- port in effect there unless they include a MIDI Port event. The track
+  -- gets longer if needed.
   -- @function Track:insert
   -- @param tick number Absolute tick that the delta times of the events
   --   count from
-  -- @param events TimedEvent|table An event, or an array of them, such as
-  --   `rpn_events` returns
+  -- @param events TimedEvent|table|Track An event, an array of them, such as
+  --   `rpn_events` returns, or a track
   -- @return Track A new track
   -- @usage
   -- local marked = track:insert(960, event.MarkerEvent(0, 'Chorus'))
@@ -445,22 +446,29 @@ Track = class 'Track' {
     assert(type(tick) == 'number' and tick >= 0 and tick < math.huge
       and tick % 1 == 0, 'Tick must be a whole number from 0')
     if events.time_delta then events = {events} end
-    local added = _entries({events = events})
+    local added = _entries({events = events.events or events})
+    local entries = _record_routing(_entries(self))
+
+    local routing, i = _new_routing(), 1
     local has_port = false
     for _, entry in ipairs(_record_routing(added)) do
       entry.tick = entry.tick + tick
       has_port = has_port
         or entry.event.class == midi_event.PortChannelPrefixEvent
-      if not has_port then entry.port = nil end
+      while entries[i] and entries[i].tick <= entry.tick do
+        routing:advance(entries[i].event)
+        i = i + 1
+      end
+      if entry.port and not has_port then entry.port = routing.port or 0 end
     end
-    local entries = _record_routing(_entries(self))
     for _, entry in ipairs(added) do table.insert(entries, entry) end
     return Track.from_absolute(_restore_routing(_sorted(entries)))
   end,
 
   --- Keep only some of the events.
   -- The others stay at their ticks, and the track keeps its length. End of
-  -- Track events are not passed to the function.
+  -- Track events are not passed to the function. Without the channel events
+  -- that are removed, a MIDI Channel Prefix may last until later text.
   -- @function Track:filter
   -- @param predicate function Called with each event and its absolute tick;
   --   returns whether to keep the event
@@ -485,56 +493,107 @@ Track = class 'Track' {
 
   --- Join tracks so that each starts where the one before ends.
   -- Notes that are never ended are ended with their track, but settings of
-  -- channels, such as programs and controllers, stay in effect. Sequence
-  -- numbers and SMPTE offsets are only kept at the start.
+  -- channels, such as programs and controllers, stay in effect, and so does
+  -- a MIDI Channel Prefix until the next channel event. Sequence numbers and
+  -- SMPTE offsets are only kept at the start.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   concatenate = function(tracks)
-    local parts, offset = {}, 0
+    local parts = {}
     for i, track in ipairs(tracks) do
-      parts[i] = {track = track, offset = offset, length = track:get_length()}
-      offset = offset + parts[i].length
+      parts[i] = {tracks = {track}, length = track:get_length()}
     end
-    return Track._join(parts)
+    return Track._join(parts)[1] or Track.from_absolute{}
   end,
 
-  --- Join tracks at given ticks.
-  -- @param parts table Array of {track=, offset=, length=, settings=} in
-  --   order. `length` is that of the part, and `settings` an optional array
-  --   of events to add at its start.
-  -- @return Track A new track
+  --- Join groups of tracks that play together.
+  -- Tracks are joined with those of the same index in the group before.
+  -- Simultaneous events are played in the order of the tracks, so what ends
+  -- one group must not be in a later track than what starts the next.
+  -- Events other than notes and text at the end of a group therefore go to
+  -- the first track. A note has to stay in one track, so if a group starts
+  -- with a note that just ended in a later track, its tracks are moved down.
+  -- @param parts table Array of {tracks=, length=, settings=}. `length` is
+  --   that of the group, and `settings` an optional array of events to add
+  --   at its start.
+  -- @return List The new tracks
   -- @local
   _join = function(parts)
     local joined = {}
+    local offset = 0
+    -- By port, channel and number, the last track with a note at the offset
+    local ending = {}
+
+    local function add(index, entry)
+      for i = #joined + 1, index do joined[i] = {} end
+      table.insert(joined[index], entry)
+    end
+
     for i, part in ipairs(parts) do
-      local entries = _record_routing(_entries(part.track))
-      if i < #parts then
+      local is_last = i == #parts
+      for _, event in ipairs(part.settings or {}) do
+        add(1, {tick = offset, event = event})
+      end
+
+      local groups, shift = {}, 0
+      for j, track in ipairs(part.tracks) do
+        local entries = _record_routing(_entries(track))
+        local track_length = track:get_length()
         for _, pair in ipairs(_pair_notes(entries)) do
-          if not pair.off then
+          pair.on.key = pair.key
+          if pair.off then
+            pair.off.key = pair.key
+          elseif not is_last then
             table.insert(entries, {
-              tick = part.length,
+              tick = track_length,
               port = pair.port,
+              key = pair.key,
               event = midi_event.NoteEndEvent(
                 0, pair.on.event.channel, pair.on.event.note_number, 0),
             })
           end
         end
+        for _, entry in ipairs(entries) do
+          if entry.tick > 0 then break end
+          if entry.key and ending[entry.key] then
+            shift = math.max(shift, ending[entry.key] - j)
+          end
+        end
+        groups[j] = entries
       end
-      for _, event in ipairs(part.settings or {}) do
-        table.insert(joined, {tick = part.offset, event = event})
-      end
-      for _, entry in ipairs(entries) do
-        local class = entry.event.class
-        if i == 1 or class ~= midi_event.SetSequenceNumberEvent
-            and class ~= midi_event.SMPTEOffsetEvent then
-          entry.tick = entry.tick + part.offset
-          table.insert(joined, entry)
+
+      if part.length > 0 then ending = {} end
+      local at_end = {}
+      for j, entries in ipairs(groups) do
+        local index = j + shift
+        for _, entry in ipairs(entries) do
+          local event = entry.event
+          local is_at_end = entry.tick == part.length
+          entry.tick = entry.tick + offset
+          if i > 1 and (event.class == midi_event.SetSequenceNumberEvent
+              or event.class == midi_event.SMPTEOffsetEvent) then
+            -- Only allowed at the start
+          elseif is_at_end and not is_last and index > 1 and not entry.key
+              and not midi_event.TextMetaEvent:__isinstance(event) then
+            table.insert(at_end, entry)
+          else
+            if is_at_end and entry.key then
+              ending[entry.key] = math.max(ending[entry.key] or 0, index)
+            end
+            add(index, entry)
+          end
         end
       end
-      table.insert(joined, {
-        tick = part.offset + part.length, event = EndOfTrackEvent(0)})
+      for _, entry in ipairs(at_end) do add(1, entry) end
+      offset = offset + part.length
     end
-    return Track.from_absolute(_restore_routing(joined))
+
+    local tracks = llx.List{}
+    for _, entries in ipairs(joined) do
+      table.insert(entries, {tick = offset, event = EndOfTrackEvent(0)})
+      table.insert(tracks, Track.from_absolute(_restore_routing(entries)))
+    end
+    return tracks
   end,
 
   --- Repeat the track; see `Track.concatenate`.
