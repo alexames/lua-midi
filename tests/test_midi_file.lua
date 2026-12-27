@@ -251,7 +251,7 @@ describe('Playback events', function()
 
   it('should be in the order of ticks and tracks', function()
     local file = MidiFile{ticks = 100, tracks = tracks()}
-    expect_events(file, nil, {
+    local expected = {
       {0, tempo(0, 500000), 0, 1, 0},
       {0, NoteBeginEvent(0, 0, 60, 1), 0, 2, 0},
       {0, port(0, 1), 0, 3, 1},
@@ -262,7 +262,9 @@ describe('Playback events', function()
       {0.5, NoteEndEvent(0, 1, 62, 0), 100, 3, 2},
       {1.5, EndOfTrackEvent(100), 200, 1, 0},
       {1.5, EndOfTrackEvent(100), 200, 3, 2},
-    })
+    }
+    expect_events(file, nil, expected)
+    expect_events(file, 2, expected)  -- there are no patterns
     local _, first = file:playback_events()()
     expect(rawequal(first, file.tracks[1].events[1])).to.be_true()
   end)
@@ -291,11 +293,16 @@ describe('Playback events', function()
   it('should be those of one pattern in format 2', function()
     local file = MidiFile{format = 2, ticks = 100, tracks = tracks()}
     file.tracks[1].events[1].tempo = 250000  -- of another pattern
-    for _, pattern in ipairs{2, -2} do
-      expect_events(file, pattern, {
-        {0, NoteBeginEvent(0, 0, 60, 1), 0, 2, 0},
-        {0.5, NoteEndEvent(100, 0, 60, 0), 100, 2, 0},
-      })
+    expect_events(file, 2, {
+      {0, NoteBeginEvent(0, 0, 60, 1), 0, 2, 0},
+      {0.5, NoteEndEvent(100, 0, 60, 0), 100, 2, 0},
+    })
+    for track = 1, 3 do
+      -- Lists count negative indexes from their end.
+      for _, pattern in ipairs{track, track - 4} do
+        local _, _, _, index = file:playback_events(pattern)()
+        expect(index).to.be_equal_to(track)
+      end
     end
     expect(pcall(file.playback_events, file)).to.be_false()
     expect(pcall(file.playback_events, file, 4)).to.be_false()
