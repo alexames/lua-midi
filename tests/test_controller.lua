@@ -134,6 +134,16 @@ describe('ControllerDecodingTests', function()
     end
   end)
 
+  it('should not know the value from before a reset', function()
+    local range = {cc(0, 0, 101, 0), cc(0, 0, 100, 0), cc(0, 0, 6, 1)}
+    local function after_reset(number, value)
+      return parameters(track_of(range, {midi.sysex.gm_reset(),
+        cc(0, 0, 101, 0), cc(0, 0, 100, 0), cc(0, 0, number, value)}))
+    end
+    expect(after_reset(38, 5)).to.be_equal_to('0 0 rpn 0=128, 0 0 rpn 0=5')
+    expect(after_reset(96, 0)).to.be_equal_to('0 0 rpn 0=128')
+  end)
+
   it('should keep the range when stepping', function()
     expect(parameters(track_of(
         {cc(0, 0, 101, 0), cc(0, 0, 100, 0), cc(0, 0, 6, 0),
