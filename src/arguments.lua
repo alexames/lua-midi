@@ -17,10 +17,14 @@ local validation = require 'lua-midi.validation'
 
 -- Names looked up in the module environment go through a function, which is
 -- slow for those used on every event.
-local error, ipairs, math, next, tostring, type =
-  error, ipairs, math, next, tostring, type
+local error, ipairs, math, rawget, tostring, type =
+  error, ipairs, math, rawget, tostring, type
 
 local _ENV, _M = llx.environment.create_module_environment()
+
+--- The longest gap between two events, which takes 4096 delta times. There
+-- has to be one, or a huge number given by mistake would fill the memory.
+MAX_GAP = 2 ^ 40
 
 --- Raise an error at a level if a check failed.
 -- @param level number The level, as for `error`: 2 for the function that
@@ -66,12 +70,20 @@ local function _is_options(options)
   return not options or type(options) == 'table'
 end
 
+-- Fields by which to tell a track, a file, an event, a note and an entry of
+-- `from_absolute` that are given without an array around them
+local OBJECT_FIELDS = {'events', 'tracks', 'time_delta', 'note_number', 'event'}
+
 --- Whether a value is an array.
--- An object that is given without an array around it has fields, but no
--- elements.
+-- An empty one can have fields too, but not those of an object that belongs
+-- in an array.
 function is_array(value)
-  return type(value) == 'table' and (value[1] ~= nil or next(value) == nil
-    or rawget(value, 'n') ~= nil)  -- `table.pack()` gives {n = 0}
+  if type(value) ~= 'table' then return false end
+  if value[1] ~= nil then return true end
+  for _, field in ipairs(OBJECT_FIELDS) do
+    if rawget(value, field) ~= nil then return false end
+  end
+  return true
 end
 
 --- Validate an array.
@@ -125,6 +137,9 @@ function check_ticks(ticks, name, level)
   if not _is_whole_from(ticks, 0) then
     error(compat.format('%s must be a whole number of ticks from 0, got %s',
       name, _describe(ticks)), level or 3)
+  elseif ticks > MAX_GAP then
+    error(compat.format('%s must be at most 2^40, got %s',
+      name, _describe(ticks)), level or 3)
   end
 end
 
@@ -168,7 +183,10 @@ function check_entries(entries)
       error(compat.format(
         'Element %d of entries must have a tick and an event', i), 3)
     end
-    check_ticks(entry.tick, 'Tick', 4)
+    -- Only the gaps between them are limited; see `Track.from_absolute`.
+    if not _is_whole_from(entry.tick, 0) then
+      check_ticks(entry.tick, 'Tick', 4)
+    end
   end
 end
 
@@ -201,6 +219,7 @@ end
 function check_quantize(grid, options)
   check_at(4, _is_whole_from(grid, 1),
     'Grid must be a positive whole number of ticks')
+  check_ticks(grid, 'Grid', 4)
   check_at(4, _is_options(options), 'Options must be a table')
   local strength = options and options.strength or 1
   check_at(4, type(strength) == 'number' and strength >= 0 and strength <= 1,

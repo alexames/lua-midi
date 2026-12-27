@@ -66,10 +66,6 @@ end
 -- The longest delta time a variable-length quantity can hold
 local MAX_TIME_DELTA = 0x0FFFFFFF
 
--- The longest gap between two events, which takes 4096 delta times. There
--- has to be one, or a huge number given by mistake would fill the memory.
-local MAX_GAP = 2 ^ 40
-
 --- Put entries in order of their ticks, keeping the order of equal ones.
 -- @return table A new array of the same entries
 -- @local
@@ -906,7 +902,7 @@ Track = class 'Track' {
     local track = Track()
     local tick, last_tick = 0, 0
     local function append(event, at)
-      if at - tick > MAX_GAP then
+      if at - tick > arguments.MAX_GAP then
         error('Events must not be more than 2^40 ticks apart', 3)
       end
       while at - tick > MAX_TIME_DELTA do

@@ -201,6 +201,9 @@ describe('Arguments of methods of tracks and files', function()
     note.release_velocity, note.port = nil, nil
     expect(Track.from_notes{note} == Track.from_notes{Note(0, 5, 0, 60, 90)})
       .to.be_true()
+    local track = Track{event.NoteBeginEvent(0, 0, 60, 90),
+      event.NoteBeginEvent(5, 0, 60, 0), event.EndOfTrackEvent(0)}
+    expect(track:map_notes(function() return note end) == track).to.be_true()
     local function get_130() return Note(0, 5, 0, 130, 90) end
     each(function(target)
       expect_error('Note must be 0-127, got 130',
@@ -217,7 +220,7 @@ describe('Arguments of methods of tracks', function()
         function() local _ = track:insert(tick, marker) end)
     end
     for _, value in ipairs{
-      5, 'x', true, new_file(1), Note(0, 5, 0, 60, 90), {tick = 0},
+      5, 'x', true, new_file(1), Note(0, 5, 0, 60, 90),
       {tick = 0, event = marker}, {midi.rpn_events(0, 0, 0, 0)}, {marker, 5},
       {5, marker},
     } do
@@ -227,33 +230,45 @@ describe('Arguments of methods of tracks', function()
     expect_error('Events', function() local _ = track:insert(0) end)
     for _, value in ipairs{
       marker, {marker}, llx.List{marker}, Track{marker}, {}, llx.List{},
-      Track{}, midi.rpn_events(0, 0, 0, 0),
+      Track{}, midi.rpn_events(0, 0, 0, 0), {name = 'x'},
     } do
       expect(pcall(track.insert, track, 0, value)).to.be_true()
     end
   end)
 
   it('should not fill the memory', function()
+    -- A gap takes one event for every 2^28 ticks.
     local track, marker = new_track(), event.MarkerEvent(0, 'a')
-    local MESSAGE = 'Events must not be more than 2^40 ticks apart'
-    local entries = {{tick = 1e300, event = marker}}
-    expect_error(MESSAGE,
-      function() local _ = Track.from_absolute(entries) end)
-    for _, target in ipairs{track, new_file(1)} do
-      for name, value in pairs{
-        shift = 1e300, scale_ticks = 1e300, map_notes = function(note)
-          note.duration = 2 ^ 53
-          return note
-        end,
-      } do
-        local ok, problem = pcall(target[name], target, value)
+    for _, huge in ipairs{2 ^ 40 + 1, 1e300} do
+      expect_error('Tick must be at most 2^40, got ',
+        function() local _ = track:insert(huge, marker) end)
+      local notes = {Note(0, huge, 0, 60, 1)}
+      expect_error('Note duration must be at most 2^40, got ',
+        function() local _ = Track.from_notes(notes) end)
+      local entries = {{tick = huge, event = marker}}
+      expect_error('Events must not be more than 2^40 ticks apart',
+        function() local _ = Track.from_absolute(entries) end)
+      local function move(note)
+        note.start = huge
+        return note
+      end
+      for _, target in ipairs{track, new_file(1), new_file(2)} do
+        expect_error('Ticks must be at most 2^40, got ',
+          function() local _ = target:shift(huge) end)
+        expect_error('Grid must be at most 2^40, got ',
+          function() local _ = target:quantize(huge) end)
+        expect_error('Note start must be at most 2^40, got ',
+          function() local _ = target:map_notes(move) end)
+        local ok, problem = pcall(target.scale_ticks, target, huge)
         expect(ok).to.be_false()
-        expect(problem:sub(-#MESSAGE)).to.be_equal_to(MESSAGE)
+        expect(problem).to.match_pattern('more than 2%^40 ticks apart$')
       end
     end
-    expect(pcall(track.insert, track, 1e300, marker)).to.be_false()
-    local distant = Track{}:insert(2 ^ 40, marker)
-    expect(distant:get_length()).to.be_equal_to(2 ^ 40)
+    -- Only the gaps are limited, not the length of a track.
+    local distant = Track{}:insert(2 ^ 40, marker):insert(2 ^ 40, Track{
+      event.MarkerEvent(5, 'b')})
+    expect(distant:get_length()).to.be_equal_to(2 ^ 40 + 5)
+    expect(distant:shift(1):get_length()).to.be_equal_to(2 ^ 40 + 6)
   end)
 
   it('should not be shown in full', function()
@@ -303,6 +318,7 @@ describe('Arrays', function()
       function() local _ = Track.from_absolute(entry) end)
     for _, build in ipairs{
       function() return Track(track.events[1]) end,
+      function() return Track(event.MarkerEvent(0, 'a')) end,
       function() return Track(track) end,
       function() return Track{events = track.events} end,
       function() return MidiFile{tracks = track} end,
@@ -360,15 +376,29 @@ describe('Arrays', function()
   end)
 
   it('should be allowed to be empty', function()
-    for _, combine in ipairs{Track.merge, Track.concatenate, Track.from_notes,
-        Track.from_absolute} do
-      -- The last one is what `table.pack()` gives.
-      for _, array in ipairs{{}, llx.List{}, {n = 0}} do
+    -- They can have other fields: `table.pack()`, for example, gives {n = 0}.
+    local named = llx.List{}
+    named.name = 'lead'
+    for _, array in ipairs{
+      {}, llx.List{}, {n = 0}, {count = 0, name = 'x'}, {[0] = 0}, named,
+      llx.Tuple{},
+    } do
+      for _, combine in ipairs{Track.merge, Track.concatenate,
+          Track.from_notes, Track.from_absolute} do
         expect(combine(array) == Track{event.EndOfTrackEvent(0)}).to.be_true()
       end
+      expect(#Track(array).events).to.be_equal_to(0)
+      expect(#MidiFile{tracks = array}.tracks).to.be_equal_to(0)
+      expect_error('At least one file is needed',
+        function() local _ = MidiFile.merge(array) end)
     end
-    expect(#Track{}.events).to.be_equal_to(0)
-    expect(#Track(llx.List{}).events).to.be_equal_to(0)
+  end)
+
+  it('should be allowed to have any field if they are not empty', function()
+    local track = new_track()
+    local expected = Track.merge{track}
+    expect(Track.merge{track, events = 1, tracks = 1, event = 1} == expected)
+      .to.be_true()
   end)
 end)
 
