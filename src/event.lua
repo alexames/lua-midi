@@ -574,6 +574,8 @@ PitchWheelChangeEvent = class 'PitchWheelChangeEvent' : extends(Event) {
   end,
 
   write = function(self, file, context)
+    -- The value may have been assigned since the constructor checked it.
+    validation.assert_pitch_bend(self.value)
     self.Event.write(self, file, context)
     midi_io.writeUInt14le(file, self.value)
   end,
@@ -1357,7 +1359,8 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
   -- @param hours number Hours (0-23)
   -- @param minutes number Minutes (0-59)
   -- @param seconds number Seconds (0-59)
-  -- @param frames number Frames (0-29)
+  -- @param frames number Frames, less than the frame rate (0-29). Events
+  --   read from a file may hold up to 29 at any rate.
   -- @param fractional_frames number Sub-frames (default 0)
   -- @param frame_rate number Frame rate: 24, 25, 29.97 or 30 (default
   --   unchanged)
@@ -1369,7 +1372,7 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
     validation.assert_smpte_hours(hours)
     validation.assert_smpte_minutes(minutes)
     validation.assert_smpte_seconds(seconds)
-    validation.assert_smpte_frames(frames)
+    validation.assert_smpte_frames(frames, frame_rate)
     fractional_frames = fractional_frames or 0
     validation.assert_smpte_fractional_frames(fractional_frames)
     self.frame_rate = frame_rate
