@@ -234,6 +234,25 @@ describe('Track names', function()
       text(15, ''), END(0)}).to.be_true()
   end)
 
+  it('should only be replaced by names of the same kind', function()
+    local text, instrument = event.TextEvent, event.TrackInstrumentNameEvent
+    local track = Track{
+      name(0, 'Song'), instrument(0, 'Piano'), prefix(0, 3), name(0, 'Bass'),
+      prefix(0, 4), name(0, 'Lead'), prefix(10, 3), name(0, 'Slap'),
+      event.NoteEndEvent(5, 3, 60, 0), name(5, 'Coda'), text(10, '')}
+    -- The name of channel 3 is replaced at the start, or one tick before it.
+    for _, start in ipairs{10, 11} do
+      expect(track:slice(start, 15) == Track{
+        name(0, 'Song'), instrument(0, 'Piano'), prefix(0, 4),
+        name(0, 'Lead'), prefix(0, 3), name(0, 'Slap'), END(15 - start)})
+        .to.be_true()
+    end
+    -- That of the track leaves the others alone.
+    expect(track:slice(20) == Track{
+      instrument(0, 'Piano'), name(0, 'Coda'), prefix(0, 4), name(0, 'Lead'),
+      prefix(0, 3), name(0, 'Slap'), text(10, ''), END(0)}).to.be_true()
+  end)
+
   it('should be those of the right song in a part of joined files', function()
     local function song(title, part)
       return midi.MidiFile{ticks = 96, tracks = {
