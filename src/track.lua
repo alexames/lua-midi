@@ -308,7 +308,8 @@ end
 -- - before what follows it, except for note offs
 -- - after what comes before it, except for notes, as far as the others allow
 -- A system exclusive message in several packets always goes to the first
--- track, where it does not get in the way of the other messages.
+-- track. It may come before settings there, but the first two rules hold for
+-- it and for all other messages.
 -- @param entries table Array of entries in order, with their routing
 -- @return table Array of the channel for each entry, -1 for the first track
 -- @local
@@ -851,7 +852,8 @@ Track = class 'Track' {
   -- order with other system messages, before what follows it other than note
   -- offs, and if both allow it, after the settings before it, such as program
   -- changes. This can change its channel prefix. A system exclusive message
-  -- that is split over several events goes to the first track.
+  -- that is split over several events goes to the first track without its
+  -- channel prefix, ahead of the settings before it at the same tick.
   -- @return List A track with the events that have no channel, such as
   --   tempo and text, followed by one for each channel in use
   split_channels = function(self)

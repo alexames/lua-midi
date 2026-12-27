@@ -137,6 +137,9 @@ describe('Splitting', function()
       {'9 9', set(9), message, message},
       {'none 9', set(9), message, set(5), message},
       {'9', event.ProgramChangeEvent(0, 9, 1), message},
+      {'9', event.PitchWheelChangeEvent(0, 9, 1), message},
+      {'9', event.ChannelPressureChangeEvent(0, 9, 1), message},
+      {'9', event.PolyphonicKeyPressureEvent(0, 9, 60, 1), message},
       -- Note offs may come first, and notes before a message later.
       {'9', set(9), message, off(0, 0, 60, 0)},
       {'9', set(9), message, on(0, 0, 60, 0)},
@@ -153,6 +156,14 @@ describe('Splitting', function()
       local expected = table.remove(case, 1)
       expect(channels_of(Track(case))).to.be_equal_to(expected)
     end
+  end)
+
+  it('should leave text with its channel', function()
+    check(Track{
+      volume(0, 9, 1), prefix(0, 9), text(0, 'a'), volume(0, 0, 1), END(0),
+    }, Track{END(0)}, Track{volume(0, 0, 1), END(0)}, Track{
+      volume(0, 9, 1), prefix(0, 9), text(0, 'a'), END(0),
+    })
   end)
 
   it('should treat all system messages alike', function()
