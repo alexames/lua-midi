@@ -28,6 +28,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local channel_states = require 'lua-midi.channel_states'
 local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
@@ -809,6 +810,27 @@ MidiFile = class 'MidiFile' {
       return tempos:tick_to_seconds(entry.tick), entry.event, entry.tick,
         entry.track, entry.port
     end
+  end,
+
+  --- Get the settings of all channels in effect at a tick.
+  -- These are their programs, controllers, pitch bend, pressure and
+  -- parameters. Events at the tick itself count too. To follow the channels
+  -- through the file, use a `ChannelStates` with `playback_events` instead.
+  -- @function MidiFile:get_channel_states
+  -- @param tick number Absolute tick
+  -- @param pattern number Pattern index (1-based), for format 2 only
+  -- @return ChannelStates The settings
+  -- @usage
+  -- local state = song:get_channel_states(960):get(0)
+  -- print(state.program, state.controllers[midi.controller.volume.value])
+  get_channel_states = function(self, tick, pattern)
+    assert(type(tick) == 'number', 'Tick must be a number')
+    local states = channel_states.ChannelStates()
+    for _, event, event_tick, _, port in self:playback_events(pattern) do
+      if event_tick > tick then break end
+      states:advance(event, port)
+    end
+    return states
   end,
 
   --- Create a copy of the file with other tracks.
