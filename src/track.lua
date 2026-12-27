@@ -28,7 +28,8 @@ local validation = require 'lua-midi.validation'
 
 -- Names looked up in the module environment go through a function, which is
 -- slow for those used on every event.
-local assert, ipairs, math, pcall, table = assert, ipairs, math, pcall, table
+local assert, error, ipairs, math = assert, error, ipairs, math
+local pcall, table = pcall, table
 local rawequal = rawequal
 local tostring, type = tostring, type
 
@@ -187,6 +188,16 @@ local function _pair_notes(entries)
   return pairs_list
 end
 
+--- Assert that a value is a whole, non-negative number of ticks.
+-- @local
+local function _assert_ticks(ticks, name)
+  if type(ticks) ~= 'number' or not (ticks >= 0 and ticks < math.huge)
+      or ticks % 1 ~= 0 then
+    error(compat.format('%s must be a whole number of ticks from 0, got %s',
+      name, tostring(ticks)), 3)
+  end
+end
+
 --- A note: a note on event together with the note off that ends it.
 -- @type Note
 -- @field start number Absolute tick at which the note starts
@@ -273,7 +284,9 @@ Track = class 'Track' {
   -- empty text events.
   -- @param entries table Array of {tick=, event=}
   -- @return Track A new track
+  -- @raise error if a tick is negative or not a whole number
   from_absolute = function(entries)
+    for _, entry in ipairs(entries) do _assert_ticks(entry.tick, 'Tick') end
     local track = Track()
     local tick, last_tick = 0, 0
     local function append(event, at)
@@ -304,12 +317,19 @@ Track = class 'Track' {
   -- events are added where notes are on another port than those before.
   -- @param notes table Array of `Note` objects in any order
   -- @return Track A new track
+  -- @raise error if a start or duration is negative or not a whole number,
+  --   or a velocity is 0, which would make a note off
   -- @usage
   -- local track = Track.from_notes{
   --   Note(0, 480, 0, 60, 100), Note(480, 480, 0, 64, 100)}
   from_notes = function(notes)
     local entries, starts = {}, {}
     for _, note in ipairs(notes) do
+      _assert_ticks(note.start, 'Note start')
+      _assert_ticks(note.duration, 'Note duration')
+      if note.velocity == 0 then
+        error('The velocity of a note must be 1-127, got 0', 2)
+      end
       local finish = note.start + note.duration
       local ending = note.is_terminated
         and midi_event.NoteEndEvent(
