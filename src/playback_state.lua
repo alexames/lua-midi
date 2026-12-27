@@ -24,6 +24,10 @@ local SELECTORS = {
   [100] = {'rpn', 'lsb'},
   [101] = {'rpn', 'msb'},
 }
+local SELECTOR_NUMBERS = {
+  rpn = {msb = 101, lsb = 100},
+  nrpn = {msb = 99, lsb = 98},
+}
 
 --- Get the number of the controller an event changes.
 -- @return number|nil Controller number, or nil for other events
@@ -36,7 +40,9 @@ end
 --- Follow the parameter that data entry applies to on every channel.
 -- @return table State with a method `advance(event, port)`, which returns
 --   {is_registered=, parameter=, value=, is_high=} if the event sets a
---   parameter, and `selection(address)`. An address is port * 16 + channel.
+--   parameter, and `selection(address)`, which returns the kind of the
+--   selected one, 'rpn' or 'nrpn', and the bytes `msb` and `lsb` last sent
+--   for either kind by its name. An address is port * 16 + channel.
 function new_parameter_state()
   local channels = {}
 
@@ -52,7 +58,7 @@ function new_parameter_state()
   return {
     selection = function(_, address)
       local channel = get(address)
-      return channel.selected, channel[channel.selected]
+      return channel.selected, {rpn = channel.rpn, nrpn = channel.nrpn}
     end,
 
     advance = function(_, event, port)
@@ -141,7 +147,7 @@ function events_in_effect(entries, start)
   local settings = {}
   local banks = {}
   local parameters = new_parameter_state()
-  local parameter_entries = {}
+  local parameter_channels = {}  -- by address, the last entry for parameters
   local channel_tracks = {}  -- by address, the first track using it
 
   local function set(key, entry, order, events)
@@ -199,7 +205,12 @@ function events_in_effect(entries, start)
           })
       end
       if change or SELECTORS[number] then
-        parameter_entries[address] = entry
+        local used = parameter_channels[address] or {}
+        parameter_channels[address] = used
+        used.entry = entry
+        if change then  -- a parameter of this kind will be repeated
+          used[change.is_registered and 'rpn' or 'nrpn'] = true
+        end
       end
     end
   end
@@ -227,20 +238,23 @@ function events_in_effect(entries, start)
     end
   end
 
-  -- Setting parameters selects them, so select the current one again.
-  for address, entry in pairs(parameter_entries) do
-    local kind, bytes = parameters:selection(address)
-    local high, low = 101, 100
-    if kind == 'nrpn' then high, low = 99, 98 end
-    if not kind then bytes = {msb = 0x7F, lsb = 0x7F} end
+  -- Setting parameters selects them, so send the numbers again that were
+  -- sent last, those of the kind that is selected at the end.
+  for address, used in pairs(parameter_channels) do
+    local selected, sent = parameters:selection(address)
     local events = {}
-    if bytes.msb then
-      table.insert(events, controller_event(entry, high, bytes.msb))
+    for _, kind in ipairs(
+        selected == 'rpn' and {'nrpn', 'rpn'} or {'rpn', 'nrpn'}) do
+      for _, byte in ipairs{'msb', 'lsb'} do
+        -- Reset All Controllers selects none, which is number 127, 127.
+        local value = sent[kind][byte] or used[kind] and 0x7F
+        if value then
+          table.insert(events, controller_event(
+            used.entry, SELECTOR_NUMBERS[kind][byte], value))
+        end
+      end
     end
-    if bytes.lsb then
-      table.insert(events, controller_event(entry, low, bytes.lsb))
-    end
-    set('selection/' .. address, entry, #entries + 1 + address, events)
+    set('selection/' .. address, used.entry, #entries + 1 + address, events)
   end
 
   local ordered = {}

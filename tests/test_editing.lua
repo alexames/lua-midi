@@ -400,7 +400,8 @@ describe('Slicing', function()
     check(part,
       cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 38, 0),
       cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 38, 0),
-      cc(0, 99, 1), cc(0, 98, 2), cc(5, 38, 4))
+      cc(0, 101, 127), cc(0, 100, 127), cc(0, 99, 1), cc(0, 98, 2),
+      cc(5, 38, 4))
     local changes = midi.parameter_changes(part)
     expect(changes[#changes].value).to.be_equal_to(388)
     -- Deselected at the end
@@ -408,6 +409,44 @@ describe('Slicing', function()
     table.insert(track.events, EndOfTrack(10))
     check(track:slice(5), cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12),
       cc(0, 38, 0), cc(0, 101, 127), cc(0, 100, 127))
+  end)
+
+  it('should repeat the number of a parameter that is sent in parts',
+  function()
+    local track = Track{
+      cc(0, 101, 0), cc(0, 99, 1), cc(0, 98, 2), cc(10, 100, 5), cc(0, 6, 3)}
+    local part = track:slice(5)
+    check(part, cc(0, 101, 0), cc(0, 99, 1), cc(0, 98, 2), cc(5, 100, 5),
+      cc(0, 6, 3))
+    expect(midi.parameter_changes(part)[1].parameter).to.be_equal_to(5)
+    -- The parameters that are repeated change the numbers too.
+    track = Track{
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 99, 4),
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 9), cc(10, 98, 5), cc(0, 6, 6)}
+    part = track:slice(5)
+    check(part,
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 38, 0),
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 9), cc(0, 38, 0),
+      cc(0, 99, 4), cc(0, 98, 2), cc(0, 101, 0), cc(0, 100, 1),
+      cc(5, 98, 5), cc(0, 6, 6))
+    local changes = midi.parameter_changes(part)
+    expect(changes[#changes].parameter).to.be_equal_to(4 * 128 + 5)
+  end)
+
+  it('should not select a parameter after Reset All Controllers', function()
+    local track = Track{
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 101, 0), cc(0, 121, 0),
+      cc(10, 98, 5), cc(0, 6, 6)}
+    check(track:slice(5), cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3),
+      cc(0, 38, 0), cc(0, 121, 0), cc(0, 99, 127), cc(0, 98, 127),
+      cc(5, 98, 5), cc(0, 6, 6))
+    -- Only the high byte of a number was sent since.
+    track = Track{
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 3), cc(0, 121, 0),
+      cc(0, 101, 0), cc(10, 6, 6)}
+    check(track:slice(5), cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 3),
+      cc(0, 38, 0), cc(0, 121, 0), cc(0, 101, 0), cc(0, 100, 127),
+      cc(5, 6, 6))
   end)
 
   it('should take settings from all tracks of a file', function()
