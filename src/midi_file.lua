@@ -1284,8 +1284,9 @@ MidiFile = class 'MidiFile' {
   -- signature. A file has to be finished before the next one starts, and
   -- simultaneous events are played in the order of the tracks. So if, for
   -- example, a file starts with a note that just ended in a later track, its
-  -- tracks are moved down, which can add a track for each file. Tempo and
-  -- signatures at the end of a file go to the first track.
+  -- tracks are moved down, which can add a track for each file. Its title,
+  -- the name of its first track, is still in the first track of the result.
+  -- Tempo and signatures at the end of a file go there too.
   --
   -- The result has the time division of the first file, to which the ticks of
   -- the others are rounded, and format 0 if all of the files do, otherwise

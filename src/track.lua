@@ -140,6 +140,15 @@ local function _is_information(event)
     and event.class ~= midi_event.PortChannelPrefixEvent
 end
 
+--- Whether any event of a track is sent to a device.
+-- @local
+local function _is_any_sent(entries)
+  for _, entry in ipairs(entries) do
+    if not midi_event.MetaEvent:__isinstance(entry.event) then return true end
+  end
+  return false
+end
+
 --- Put entries that have no channel prefix ahead of those that do.
 -- Only a channel event ends a prefix, so an entry without one must not
 -- follow an entry with one until then. This reorders the entries of a tick
@@ -1215,8 +1224,10 @@ Track = class 'Track' {
   -- Simultaneous events are played in the order of the tracks, so what ends
   -- one group must not be in a later track than what starts the next where
   -- their order matters. Events have to stay with their notes, so the tracks
-  -- of the next group are moved down if needed; see `_new_seam`. Tempo and
-  -- signatures at the end of a group go to the first track.
+  -- of the next group are moved down if needed; see `_new_seam`. A first
+  -- track with nothing but meta events stays the first one. The names of
+  -- others are repeated there, as they are the title of the group too. Tempo
+  -- and signatures at the end of a group go to the first track.
   -- @param parts table Array of {tracks=, length=, settings=}. `length` is
   --   that of the group, and `settings` an optional array of events to add
   --   at its start.
@@ -1264,7 +1275,9 @@ Track = class 'Track' {
       if part.length > 0 then seam = _new_seam() end
       local at_end = {}
       for j, entries in ipairs(groups) do
-        add(j + shift)
+        local target = j + shift  -- the index of the track
+        if j == 1 and not _is_any_sent(entries) then target = 1 end
+        add(target)
         for _, entry in ipairs(entries) do
           local event = entry.event
           local class = event.class
@@ -1286,9 +1299,13 @@ Track = class 'Track' {
           else
             if is_at_end and not midi_event.MetaEvent:__isinstance(event)
             then
-              seam:add(entry, j + shift)
+              seam:add(entry, target)
             end
-            add(j + shift, entry)
+            add(target, entry)
+            if j == 1 and target > 1 and not entry.prefix
+                and class == midi_event.SequenceNameEvent then
+              add(1, {tick = entry.tick, event = event})
+            end
           end
         end
       end
