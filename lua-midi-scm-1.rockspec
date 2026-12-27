@@ -43,6 +43,7 @@ build = {
       ["lua-midi.instrument"] = "src/instrument.lua",
       ["lua-midi.io"] = "src/io.lua",
       ["lua-midi.percussion"] = "src/percussion.lua",
+      ["lua-midi.measure_map"] = "src/measure_map.lua",
       ["lua-midi.message"] = "src/message.lua",
       ["lua-midi.midi_file"] = "src/midi_file.lua",
       ["lua-midi.playback_state"] = "src/playback_state.lua",

@@ -46,6 +46,11 @@ local signature = song:get_time_signature_map():get(960)
 print(signature.numerator, signature.denominator)
 print(song:get_key_signature_map():get(960).sharps_flats)
 
+-- Convert between ticks and measures and beats, which count from 1
+local measure_map = song:get_measure_map()
+local measure, beat, offset = measure_map:tick_to_position(2000)
+print(measure_map:position_to_tick(5, 3))
+
 -- Build a track from notes: start, duration, channel, number, velocity
 local melody = midi.Track.from_notes{
   midi.Note(0, 480, 0, 60, 100), midi.Note(480, 480, 0, 64, 100)}
