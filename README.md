@@ -34,7 +34,7 @@ midi.MidiFile{format = 0, ticks = 480, tracks = {track}}:write('new.mid')
 -- Convert to and from strings
 local copy = midi.MidiFile.from_bytes(song:__tobytes())
 
--- Read and write RIFF MIDI files
+-- Read and write RIFF MIDI files; only their MIDI data is kept
 midi.MidiFile.read('song.rmi'):write('new.rmi', {riff = true})
 
 -- Inspect timing and notes

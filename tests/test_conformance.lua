@@ -3,6 +3,7 @@
 -- specification, so that a mistake made in both reading and writing is
 -- still caught.
 
+local llx = require 'llx'
 local unit = require 'llx.unit'
 
 local midi = require 'lua-midi'
@@ -305,12 +306,14 @@ describe('RIFF files', function()
 
   it('should be written with an even length', function()
     -- The header takes 14 bytes, that of the track 8, the text event 4 and
-    -- its text (5 if the text is longer than 127 bytes), and the end 4.
+    -- its text (5 from 128 bytes and 6 from 16384 bytes on), and the end 4.
     for text, sizes in pairs{
       ['ab'] = '2C 00 00 00 52 4D 49 44 64 61 74 61 20 00 00 00',
       ['abc'] = '2E 00 00 00 52 4D 49 44 64 61 74 61 21 00 00 00',
       [string.rep('x', 300)] =
         '58 01 00 00 52 4D 49 44 64 61 74 61 4B 01 00 00',
+      [string.rep('x', 70000)] =
+        '9C 11 01 00 52 4D 49 44 64 61 74 61 90 11 01 00',
     } do
       local file =
         MidiFile{format = 0, tracks = {Track{event.TextEvent(0, text)}}}
@@ -336,8 +339,45 @@ describe('RIFF files', function()
     handle:close()
     local copy = MidiFile.read(path)
     os.remove(path)
+    expect(contents:sub(1, 4)).to.be_equal_to('RIFF')
     expect(contents).to.be_equal_to(file:__tobytes{riff = true})
     expect(copy:__tobytes()).to.be_equal_to(file:__tobytes())
+  end)
+
+  it('should be written and read one after another', function()
+    local files = llx.List{}
+    for i, text in ipairs{'odd', 'even', 'last'} do
+      files[i] = MidiFile{format = 0, tracks = {
+        Track{event.TextEvent(0, text)}}}
+    end
+    local handle = io.tmpfile()
+    for _, file in ipairs(files) do file:write(handle, {riff = true}) end
+    handle:seek('set')
+    expect(handle:read(4)).to.be_equal_to('RIFF')
+    handle:seek('set')
+    for _, file in ipairs(files) do
+      expect(MidiFile.read(handle):__tobytes())
+        .to.be_equal_to(file:__tobytes())
+    end
+    handle:close()
+  end)
+
+  it('should be read if the data is not padded', function()
+    local file = MidiFile{format = 0, tracks = {
+      Track{event.TextEvent(0, 'odd')}}}
+    local bytes = file:__tobytes{riff = true}:sub(1, -2)
+    for _, options in ipairs{{}, {lenient = true}} do
+      expect(MidiFile.from_bytes(bytes, options):__tobytes())
+        .to.be_equal_to(file:__tobytes())
+    end
+  end)
+
+  it('should only be written if asked to', function()
+    -- `map` passes the index of each file too.
+    local file = MidiFile()
+    expect(llx.List{file}:map(MidiFile.__tobytes)[1])
+      .to.be_equal_to(file:__tobytes())
+    expect(file:__tobytes{riff = false}).to.be_equal_to(file:__tobytes())
   end)
 end)
 

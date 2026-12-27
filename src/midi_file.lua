@@ -144,8 +144,13 @@ local function _read_riff(file, options)
     local chunk_type = file:read(4)
     assert(chunk_type and #chunk_type == 4, 'RIFF file has no data chunk')
     local size = midi_io.readUInt32le(file)
-    if chunk_type == 'data' then return read_data(file, size) end
-    midi_io.readBytes(file, size + size % 2)  -- padded to an even length
+    -- Chunks are padded to an even length, but the last one may not be.
+    if chunk_type == 'data' then
+      local data = read_data(file, size)
+      if size % 2 == 1 then file:read(1) end
+      return data
+    end
+    midi_io.readBytes(file, size + size % 2)
   end
 end
 
@@ -963,7 +968,7 @@ MidiFile = class 'MidiFile' {
   end,
 
   --- Read a MidiFile from a filename or file handle.
-  -- RIFF MIDI (.rmi) files are read as well.
+  -- RIFF MIDI (.rmi) files are read as well; only their MIDI data is kept.
   -- @param file_or_filename string|file Either a filename
   --   string or an open file handle
   -- @param options table Optional settings. With `lenient = true`, damage
@@ -1112,7 +1117,9 @@ MidiFile = class 'MidiFile' {
     }
     self:_write_file(file)
     local bytes = table.concat(buffer)
-    return options and options.riff and _to_riff(bytes) or bytes
+    -- Mapping a list with this function passes an index.
+    local is_riff = type(options) == 'table' and options.riff
+    return is_riff and _to_riff(bytes) or bytes
   end,
 }
 
