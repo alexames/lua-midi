@@ -41,6 +41,13 @@ for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
 end
 
+-- Go through the events of all tracks in the order they are played
+for seconds, event, tick, track, port in song:playback_events() do
+  if event.class == midi.event.MarkerEvent then
+    print(seconds, event:get_text())
+  end
+end
+
 -- Look up the time and key signature in effect at a tick
 local signature = song:get_time_signature_map():get(960)
 print(signature.numerator, signature.denominator)
@@ -65,6 +72,7 @@ local is_violin = violin.new_program_number == midi.instrument.violin.value
 -- Edit; each of these returns a new file
 local edited = song:transpose(2):quantize(120):to_format_0()
 local finer = song:change_resolution(960)
+local converted = song:to_ticks_per_quarter()  -- from SMPTE time division
 local lower = song:transpose(-30,
   {out_of_range = 'octave', key_signatures = true})
 
