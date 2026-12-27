@@ -142,9 +142,12 @@ local function _uint32_at(data, position)
   return d and ((a * 256 + b) * 256 + c) * 256 + d
 end
 
+-- The length of a chunk whose real one was never filled in
+local UNSET_LENGTH = 0xFFFFFFFF
+
 --- Find the next track chunk by its header.
 -- The bytes 'MTrk' may occur in other data, so they have to be followed by
--- a length below 16 MiB, or by the 0xFFFFFFFF of one that was never set.
+-- a length below 16 MiB, or by one that was never set.
 -- @return number|nil Position of the chunk
 -- @local
 local function _find_track(data, position)
@@ -152,7 +155,7 @@ local function _find_track(data, position)
     position = string.find(data, 'MTrk', position, true)
     if not position then return nil end
     local length = _uint32_at(data, position + 4)
-    if length and (length < 0x1000000 or length == 0xFFFFFFFF) then
+    if length and (length < 0x1000000 or length == UNSET_LENGTH) then
       return position
     end
     position = position + 4
@@ -296,7 +299,9 @@ local function _recover_tracks(data, tracks_count, options, warnings)
     local function get_limit(header)
       if is_followed then return declared end
       if not header then return #data + 1 end
-      if header < declared and not is_followed_track(header) then
+      if header < declared and length ~= UNSET_LENGTH
+          and _uint32_at(data, header + 4) ~= UNSET_LENGTH
+          and not is_followed_track(header) then
         -- This may just be text within the track.
         return math.min(declared, #data + 1)
       end

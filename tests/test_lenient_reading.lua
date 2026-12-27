@@ -160,6 +160,12 @@ describe('Wrong track lengths', function()
     end
   end)
 
+  it('should not read a cut event into a track of unset length', function()
+    expect_tracks(file(3, chunk(NOTE .. '\0\144', 0xFFFFFFFF),
+      chunk(body, 0xFFFFFFFF), chunk(body, 0xFFFFFFFF)),
+      Track{on(0, 0, 60, 1)}, whole, whole)
+  end)
+
   it('should keep text that looks like a track', function()
     local TEXT = '\0\255\1\5MTrk\0'
     local text = event.TextEvent(0, 'MTrk\0')
