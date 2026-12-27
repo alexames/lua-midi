@@ -107,13 +107,13 @@ local function _warn(context, message, ...)
   if context.warn then context.warn(compat.format(message, ...)) end
 end
 
---- Read a data byte of a channel message.
+--- Read a data byte of a channel or system message.
 -- In a lenient read a byte with its top bit set becomes 127; otherwise it
 -- is returned as it is for validation to reject.
 -- @local
 local function _read_data_byte(file, context, event_byte)
   local byte = event_byte or readUInt8be(file)
-  if byte > 0x7F and context.lenient then
+  if byte > 0x7F and context and context.lenient then
     _warn(context, 'Data byte 0x%02X was read as 127', byte)
     return 0x7F
   end
@@ -284,7 +284,7 @@ Event = class 'Event' {
     if command_byte >= 0xF0 then
       local SystemEventType = Event.system_types[command_byte]
       if SystemEventType then
-        return SystemEventType.read(file, time_delta)
+        return SystemEventType.read(file, time_delta, context)
       elseif context.lenient then
         -- An undefined message has no known length; keep its status byte.
         _warn(context, 'Undefined status byte 0x%02X was kept as an escape',
@@ -758,9 +758,10 @@ MIDITimeCodeQuarterFrameEvent =
     self.values = values
   end,
 
-  read = function(file, time_delta)
-    local data = midi_io.readUInt8be(file)
-    local message_type = band(rshift(data, 4), 0x07)
+  read = function(file, time_delta, context)
+    local data = _read_data_byte(file, context)
+    assert_7bit(data, 'MTC data byte')
+    local message_type = rshift(data, 4)
     local values = band(data, 0x0F)
     return MIDITimeCodeQuarterFrameEvent(time_delta, message_type, values)
   end,
@@ -797,8 +798,12 @@ SongPositionPointerEvent =
     self.position = position
   end,
 
-  read = function(file, time_delta)
-    return SongPositionPointerEvent(time_delta, midi_io.readUInt14le(file))
+  read = function(file, time_delta, context)
+    local lsb = _read_data_byte(file, context)
+    local msb = _read_data_byte(file, context)
+    assert_7bit(lsb, 'Song position low byte')
+    assert_7bit(msb, 'Song position high byte')
+    return SongPositionPointerEvent(time_delta, bor(lshift(msb, 7), lsb))
   end,
 
   write = function(self, file, context)
@@ -828,9 +833,8 @@ SongSelectEvent = class 'SongSelectEvent' : extends(TimedEvent) {
     self.song_number = song_number
   end,
 
-  read = function(file, time_delta)
-    local song_number = midi_io.readUInt8be(file)
-    return SongSelectEvent(time_delta, song_number)
+  read = function(file, time_delta, context)
+    return SongSelectEvent(time_delta, _read_data_byte(file, context))
   end,
 
   write = function(self, file, context)
@@ -917,6 +921,10 @@ ActiveSensingEvent = _simple_system_event('ActiveSensingEvent', 0xFE)
 -- @field time_delta number Delta time in ticks
 SystemResetEvent = _simple_system_event('SystemResetEvent', 0xFF)
 
+-- Length of the data of the meta events whose data is read into fields, by
+-- meta command
+local _meta_data_lengths = { [0x51] = 3, [0x54] = 5, [0x58] = 4, [0x59] = 2 }
+
 --- Meta Event base class (0xFF).
 -- Meta events contain non-MIDI data such as tempo, time signature, lyrics, etc.
 -- They are only meaningful within MIDI files, not for real-time playback.
@@ -957,26 +965,42 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
   end,
 
   --- Read a meta event from file.
+  -- Events whose data is read into fields are read without data beyond that.
   -- @param file file Binary input file handle
   -- @param time_delta number Delta time already read
   -- @param context table Optional read context. If it is lenient, an event
-  --   whose data is invalid is returned as a plain MetaEvent holding it.
+  --   whose data is invalid is returned as an empty TextEvent, which keeps
+  --   the time of those after it.
   -- @return MetaEvent The parsed meta event
   read = function(file, time_delta, context)
     local meta_command = midi_io.readUInt8be(file)
     -- Meta event data length is a variable-length quantity per the MIDI spec
     local length = TimedEvent._read_event_time(file)
-    local data = _copy_bytes(midi_io.readBytes(file, length))
+    local bytes = midi_io.readBytes(file, length)
+    -- Later revisions of the format may add data to an event. What is not
+    -- known about has to be ignored.
+    local known_length = _meta_data_lengths[meta_command] or length
+    local data = _copy_bytes(string.sub(bytes, 1, known_length))
+
     local meta_event = MetaEvent.types[meta_command]
-    if meta_event then
-      if not (context and context.lenient) then
-        return meta_event(time_delta, data)
-      end
-      local ok, event = pcall(meta_event, time_delta, data)
-      if ok then return event end
-      _warn(context, 'Meta event 0x%02X has invalid data', meta_command)
+    if not meta_event then
+      return MetaEvent(time_delta, data, meta_command)
+    elseif not (context and context.lenient) then
+      return meta_event(time_delta, data)
     end
-    return MetaEvent(time_delta, data, meta_command)
+    local ok, event = pcall(meta_event, time_delta, data)
+    if ok then
+      if length > known_length then
+        _warn(context, 'Meta event 0x%02X was read without its last %d bytes',
+          meta_command, length - known_length)
+      end
+      return event
+    end
+    -- Without the place in the source that raised it
+    local problem = string.gsub(tostring(event), '^.-:%d+: ', '')
+    _warn(context, 'Meta event 0x%02X was read as empty text: %s',
+      meta_command, problem)
+    return TextEvent(time_delta)
   end,
 
   --- Write the meta event to file.
@@ -1446,7 +1470,9 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
     self.MetaEvent.__init(self, time_delta, data)
     if #self.data == 4 then
       self.numerator = self.data[1]
-      self.denominator = lshift(1, self.data[2])
+      -- A power that is too large may not be possible to shift by.
+      local power = self.data[2]
+      self.denominator = power > 8 and 2 ^ power or lshift(1, power)
       self.clocks_per_metronome_click = self.data[3]
       self.thirty_seconds_per_quarter = self.data[4]
     elseif #self.data == 0 then
