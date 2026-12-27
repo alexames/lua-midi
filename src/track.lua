@@ -506,8 +506,8 @@ Track = class 'Track' {
   end,
 
   --- Slice tracks that play together.
-  -- A setting made in several of them is repeated only in the track that
-  -- made it last.
+  -- A setting made in several of them is repeated only once. Those of a
+  -- channel go to the first track that uses it.
   -- @return List The new tracks
   -- @local
   _slice_together = function(tracks, start, finish, options)

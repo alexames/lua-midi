@@ -359,6 +359,17 @@ describe('Slicing', function()
       on(0, 0, 60, 1), off(6, 0, 60, 0))
   end)
 
+  it('should keep the order of settings of a shared channel', function()
+    local file = MidiFile{format = 1, ticks = 96, tracks = {
+      Track{cc(5, 0, 1), cc(5, 7, 80), EndOfTrack(9)},
+      Track{event.ProgramChangeEvent(0, 0, 2), cc(1, 7, 90), EndOfTrack(9)},
+    }}
+    local part = file:slice(10)
+    check(part.tracks[1], event.ProgramChangeEvent(0, 0, 2), cc(0, 7, 90),
+      cc(0, 0, 1), cc(0, 7, 80))
+    check(part.tracks[2])
+  end)
+
   it('should keep ports', function()
     local port = event.PortChannelPrefixEvent
     local track = Track{port(0, 1), cc(0, 7, 5), on(10, 0, 60, 1),

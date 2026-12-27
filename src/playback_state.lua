@@ -134,12 +134,15 @@ local CONTROLLERS = {
 -- @param entries table Array of {tick=, event=, port=, track=} in order
 -- @param start number Tick; settings made at this tick are not included
 -- @return table Array of {event=, port=, prefix=, track=} in the order to
---   send them, `track` being that of the event that made the setting
+--   send them. `track` is the track to send them in: for a channel, the
+--   first one that uses it, since the order of its settings matters and
+--   events at one tick are played in the order of the tracks.
 function events_in_effect(entries, start)
   local settings = {}
   local banks = {}
   local parameters = new_parameter_state()
   local parameter_entries = {}
+  local channel_tracks = {}  -- by address, the first track using it
 
   local function set(key, entry, order, events)
     settings[key] = {entry = entry, order = order, events = events}
@@ -204,6 +207,11 @@ function events_in_effect(entries, start)
   for order, entry in ipairs(entries) do
     if entry.tick > start then break end
     local class = entry.event.class
+    if entry.event.channel then
+      local address = entry.port * 16 + entry.event.channel
+      channel_tracks[address] =
+        math.min(channel_tracks[address] or entry.track, entry.track)
+    end
     if entry.tick == start then
       -- Replaced right away
       if SHARED[class] then settings[SHARED[class]] = nil end
@@ -237,12 +245,17 @@ function events_in_effect(entries, start)
   table.sort(ordered, function(a, b) return a.order < b.order end)
   local result = {}
   for _, setting in ipairs(ordered) do
+    local entry = setting.entry
+    local track = entry.track
+    if entry.event.channel then
+      track = channel_tracks[entry.port * 16 + entry.event.channel]
+    end
     for _, event in ipairs(setting.events) do
       table.insert(result, {
         event = event,
-        port = setting.entry.port,
-        prefix = setting.entry.prefix,
-        track = setting.entry.track,
+        port = entry.port,
+        prefix = entry.prefix,
+        track = track,
       })
     end
   end
