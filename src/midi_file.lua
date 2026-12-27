@@ -870,7 +870,8 @@ MidiFile = class 'MidiFile' {
     if not self:is_format_2() then
       error('get_pattern() is only valid for Format 2 files', 2)
     end
-    return self.tracks[index]
+    -- Lists have methods, so other keys can give something too.
+    return type(index) == 'number' and self.tracks[index] or nil
   end,
 
   --- Get the number of patterns/sequences (for format 2).
@@ -1167,7 +1168,7 @@ MidiFile = class 'MidiFile' {
     arguments.check_transpose(semitones, options)
     local tracks = llx.List{}
     for _, track in ipairs(self.tracks) do
-      tracks:insert(track:_transpose(semitones, options))
+      tracks:insert(track:transpose(semitones, options, 2))
     end
     return self:_with_tracks(self.format, tracks)
   end,
@@ -1305,7 +1306,7 @@ MidiFile = class 'MidiFile' {
   -- @raise error if a file has format 2, or if files with SMPTE time
   --   division are joined with files with another time division
   concatenate = function(files)
-    arguments.check_array(files, 'Files', MidiFile)
+    arguments.check_files(files)
     local converted = _with_same_division(files)
     local format = 0
     for _, file in ipairs(converted) do
@@ -1364,7 +1365,7 @@ MidiFile = class 'MidiFile' {
   -- @usage
   -- local song = MidiFile.merge{melody, accompaniment}
   merge = function(files)
-    arguments.check_array(files, 'Files', MidiFile)
+    arguments.check_files(files)
     local parts = {}
     local moved = {}  -- what to send first
     local reset_by = {}  -- by port, the index of the file whose resets it gets

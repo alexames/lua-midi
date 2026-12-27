@@ -136,6 +136,8 @@ ChannelStates = class 'ChannelStates' {
   -- @param port number MIDI port it is sent to (default 0)
   advance = function(self, event, port)
     port = port or 0
+    arguments.check(arguments.is_event(event), 'Event expected')
+    arguments.check(validation.validate_8bit(port, 'Port'))
     if event.channel then
       self:_advance_channel(event, port)
     elseif sysex.is_reset(event) then

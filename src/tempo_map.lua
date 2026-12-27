@@ -117,18 +117,20 @@ TempoMap = class 'TempoMap' {
 
   --- Get the tempo in effect at a tick.
   -- @function TempoMap:get_tempo
-  -- @param tick number Absolute tick
+  -- @param tick number Absolute tick (default 0)
   -- @return number Microseconds per quarter note
   get_tempo = function(self, tick)
+    tick = tick or 0
     arguments.check(type(tick) == 'number', 'Tick must be a number')
     return self:_find('tick', tick).tempo
   end,
 
   --- Get the tempo in effect at a tick in beats per minute.
   -- @function TempoMap:get_bpm
-  -- @param tick number Absolute tick
+  -- @param tick number Absolute tick (default 0)
   -- @return number BPM
   get_bpm = function(self, tick)
+    tick = tick or 0
     arguments.check(type(tick) == 'number', 'Tick must be a number')
     return 60000000 / self:get_tempo(tick)
   end,

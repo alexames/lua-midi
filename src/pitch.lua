@@ -38,8 +38,6 @@ local C_MAJOR, A_MINOR = 9, 12  -- where the keys without accidentals are
 -- @local
 local function _middle_octave(options)
   local octave = options and options.middle_c_octave or 4
-  arguments.check(type(octave) == 'number' and octave % 1 == 0,
-    'The octave of middle C must be a whole number', 4)
   return math.floor(octave)  -- an integer where Lua has them
 end
 
@@ -50,10 +48,9 @@ end
 --   note 60 (default 4; some manufacturers use 3 or 5)
 -- @return string Name, such as `C#4`
 function note_name(note_number, options)
-  if type(note_number) == 'table' then
-    note_number = llx.tointeger(note_number)
-  end
+  note_number = arguments.enum_value(note_number)
   arguments.check(validation.validate_note(note_number))
+  arguments.check_pitch_options(options)
   local names = options and options.flats and FLAT_NAMES or SHARP_NAMES
   local octave = math.floor(note_number / 12) - 5 + _middle_octave(options)
   return compat.format('%s%d', names[note_number % 12], octave)
@@ -68,6 +65,7 @@ end
 -- @raise error if the name is not one of a note in that range
 function note_number(name, options)
   arguments.check(type(name) == 'string', 'Note name must be a string')
+  arguments.check_pitch_options(options)
   local letter, accidentals, octave = name:match('^([A-Ga-g])([#b]*)(%-?%d+)$')
   if not letter or accidentals:find('#') and accidentals:find('b') then
     error(compat.format('Invalid note name: %s', name), 2)

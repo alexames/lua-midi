@@ -78,8 +78,7 @@ end
 -- @raise error for a meta event, which only exists in files, or if a system
 --   exclusive message holds bytes above 127
 function encode_message(event)
-  arguments.check(
-    type(event) == 'table' and event.time_delta, 'Event expected')
+  arguments.check(arguments.is_event(event), 'Event expected')
   if midi_event.MetaEvent:__isinstance(event) then
     error('Meta events cannot be sent as messages', 2)
   end
@@ -195,6 +194,7 @@ MessageParser = class 'MessageParser' {
 -- @param bytes string The bytes
 -- @return List Events with a delta time of 0
 function decode_messages(bytes)
+  arguments.check(type(bytes) == 'string', 'Bytes must be a string')
   return MessageParser():feed(bytes)
 end
 

@@ -1,6 +1,7 @@
 -- test_argument_errors.lua
 -- Unit tests for wrong arguments, which are reported where the call is
 
+local llx = require 'llx'
 local unit = require 'llx.unit'
 
 local midi = require 'lua-midi'
@@ -61,6 +62,10 @@ describe('Arguments of methods of tracks and files', function()
           function() local _ = target:shift(ticks) end)
       end)
     end
+    expect_error('Ticks must be a whole number of ticks from 0, got -1',
+      function() local _ = new_track():shift(-1) end)
+    expect_error('Ticks must be a whole number of ticks from 0, got string',
+      function() local _ = new_track():shift('1') end)
   end)
 
   it('should be checked for scale_ticks', function()
@@ -93,6 +98,17 @@ describe('Arguments of methods of tracks and files', function()
     end)
   end)
 
+  it('should be allowed to be false in place of options', function()
+    -- As in `is_strict and {notes = 'drop'}`
+    each(function(target)
+      expect(target:quantize(5, false) == target:quantize(5)).to.be_true()
+      expect(target:slice(0, 5, false) == target:slice(0, 5)).to.be_true()
+      expect(target:transpose(1, false) == target:transpose(1)).to.be_true()
+    end)
+    expect(midi.note_name(61, false)).to.be_equal_to('C#4')
+    expect(midi.note_number('C#4', false)).to.be_equal_to(61)
+  end)
+
   it('should be checked for slice', function()
     for _, tick in ipairs{-1, 1.5, INFINITE, NAN, 'x', {}, true} do
       each(function(target)
@@ -104,6 +120,7 @@ describe('Arguments of methods of tracks and files', function()
     end
     each(function(target)
       expect_error('Finish', function() local _ = target:slice(5, 4) end)
+      expect_error('Finish', function() local _ = target:slice(5, false) end)
       expect(pcall(target.slice, target, 5, 5)).to.be_true()
       for _, notes in ipairs{'x', 5, {}, true} do
         expect_error("The notes option must be 'cut' or 'drop'",
@@ -137,7 +154,7 @@ describe('Arguments of methods of tracks and files', function()
   end)
 
   it('should be checked for filter and map_notes', function()
-    for _, value in ipairs{5, 'x', true} do
+    for _, value in ipairs{5, 'x', true, {}, new_track()} do
       each(function(target)
         expect_error('Predicate must be a function, got ',
           function() local _ = target:filter(value) end)
@@ -158,6 +175,38 @@ describe('Arguments of methods of tracks and files', function()
       expect(pcall(target.map_notes, target, object)).to.be_true()
     end)
   end)
+
+  it('should be checked for the notes that map_notes gets', function()
+    for field, values in pairs{
+      start = {-1, 0.5, 'x'}, duration = {-1, 0.5, 'x'},
+      channel = {-1, 16, 'x'}, note_number = {-1, 128, 'x', {}},
+      velocity = {-1, 0, 128, 'x'}, release_velocity = {-1, 128, 'x'},
+      port = {-1, 256, 'x'},
+    } do
+      for _, value in ipairs(values) do
+        local function change(note)
+          note[field] = value
+          return note
+        end
+        each(function(target)
+          expect_error('', function() local _ = target:map_notes(change) end)
+        end)
+        local note = Note(0, 5, 0, 60, 90)
+        note[field] = value
+        expect_error('', function() local _ = Track.from_notes{note} end)
+      end
+    end
+    -- These two are 0 if they are missing.
+    local note = Note(0, 5, 0, 60, 90)
+    note.release_velocity, note.port = nil, nil
+    expect(Track.from_notes{note} == Track.from_notes{Note(0, 5, 0, 60, 90)})
+      .to.be_true()
+    local function get_130() return Note(0, 5, 0, 130, 90) end
+    each(function(target)
+      expect_error('Note must be 0-127, got 130',
+        function() local _ = target:map_notes(get_130) end)
+    end)
+  end)
 end)
 
 describe('Arguments of methods of tracks', function()
@@ -167,11 +216,53 @@ describe('Arguments of methods of tracks', function()
       expect_error('Tick must be a whole number of ticks from 0, got ',
         function() local _ = track:insert(tick, marker) end)
     end
-    for _, value in ipairs{5, 'x', true} do
+    for _, value in ipairs{
+      5, 'x', true, new_file(1), Note(0, 5, 0, 60, 90), {tick = 0},
+      {tick = 0, event = marker}, {midi.rpn_events(0, 0, 0, 0)}, {marker, 5},
+      {5, marker},
+    } do
       expect_error('Events must be an event, an array of events or a track',
         function() local _ = track:insert(0, value) end)
     end
     expect_error('Events', function() local _ = track:insert(0) end)
+    for _, value in ipairs{
+      marker, {marker}, llx.List{marker}, Track{marker}, {}, llx.List{},
+      Track{}, midi.rpn_events(0, 0, 0, 0),
+    } do
+      expect(pcall(track.insert, track, 0, value)).to.be_true()
+    end
+  end)
+
+  it('should not fill the memory', function()
+    local track, marker = new_track(), event.MarkerEvent(0, 'a')
+    local MESSAGE = 'Events must not be more than 2^40 ticks apart'
+    local entries = {{tick = 1e300, event = marker}}
+    expect_error(MESSAGE,
+      function() local _ = Track.from_absolute(entries) end)
+    for _, target in ipairs{track, new_file(1)} do
+      for name, value in pairs{
+        shift = 1e300, scale_ticks = 1e300, map_notes = function(note)
+          note.duration = 2 ^ 53
+          return note
+        end,
+      } do
+        local ok, problem = pcall(target[name], target, value)
+        expect(ok).to.be_false()
+        expect(problem:sub(-#MESSAGE)).to.be_equal_to(MESSAGE)
+      end
+    end
+    expect(pcall(track.insert, track, 1e300, marker)).to.be_false()
+    local distant = Track{}:insert(2 ^ 40, marker)
+    expect(distant:get_length()).to.be_equal_to(2 ^ 40)
+  end)
+
+  it('should not be shown in full', function()
+    local events = {}
+    for i = 1, 100 do events[i] = event.MarkerEvent(0, 'a') end
+    local ok, problem = pcall(Track.insert, new_track(), Track(events), 960)
+    expect(ok).to.be_false()
+    expect(problem).to.be_equal_to(
+      'Tick must be a whole number of ticks from 0, got Track')
   end)
 
   it('should be checked for names', function()
@@ -199,6 +290,60 @@ describe('Arrays', function()
       function() local _ = MidiFile.concatenate(file, file) end)
     expect_error('Notes must be an array',
       function() local _ = Track.from_notes(Note(0, 1, 0, 60, 1)) end)
+    expect_error('Tracks must be an array, got MidiFile',
+      function() local _ = Track.merge(file) end)
+    expect_error('Files must be an array, got Track',
+      function() local _ = MidiFile.concatenate(track) end)
+    expect_error('Notes must be an array, got Track',
+      function() local _ = Track.from_notes(track) end)
+    expect_error('Entries must be an array, got Track',
+      function() local _ = Track.from_absolute(track) end)
+    local entry = {tick = 0, event = track.events[1]}
+    expect_error('Entries must be an array, got table',
+      function() local _ = Track.from_absolute(entry) end)
+    for _, build in ipairs{
+      function() return Track(track.events[1]) end,
+      function() return Track(track) end,
+      function() return Track{events = track.events} end,
+      function() return MidiFile{tracks = track} end,
+      function() return MidiFile(1, 96, track) end,
+    } do
+      local ok, problem = pcall(build)
+      expect(ok).to.be_false()
+      expect(tostring(problem)).to.match_pattern('must be an array, got %w+$')
+    end
+  end)
+
+  it('should hold what they are for', function()
+    local track, file = new_track(), new_file(1)
+    for _, value in ipairs{5, 'x', file, file.tracks, {}} do
+      expect_error('Element 1 of tracks must be a track',
+        function() local _ = Track.merge{value} end)
+      expect_error('Element 2 of tracks must be a track',
+        function() local _ = Track.concatenate{track, value} end)
+    end
+    for _, value in ipairs{5, 'x', track, {file}, {}} do
+      expect_error('Element 1 of files must be a MIDI file',
+        function() local _ = MidiFile.merge{value} end)
+      expect_error('Element 2 of files must be a MIDI file',
+        function() local _ = MidiFile.concatenate{file, value} end)
+    end
+    for _, value in ipairs{5, 'x', track, {}} do
+      expect_error('Element 1 of notes must be a note',
+        function() local _ = Track.from_notes{value} end)
+    end
+    for _, value in ipairs{
+      5, 'x', track, {}, {tick = 1}, {tick = 1, event = 5},
+      {tick = 1, event = track},
+    } do
+      expect_error('Element 1 of entries must have a tick and an event',
+        function() local _ = Track.from_absolute{value} end)
+    end
+    for _, tick in ipairs{-1, 1.5, INFINITE, NAN, 'x', {}} do
+      local entry = {tick = tick, event = event.MarkerEvent(0, 'a')}
+      expect_error('Tick must be a whole number of ticks from 0, got ',
+        function() local _ = Track.from_absolute{entry} end)
+    end
   end)
 
   it('should be tables', function()
@@ -217,8 +362,13 @@ describe('Arrays', function()
   it('should be allowed to be empty', function()
     for _, combine in ipairs{Track.merge, Track.concatenate, Track.from_notes,
         Track.from_absolute} do
-      expect(combine{} == Track{event.EndOfTrackEvent(0)}).to.be_true()
+      -- The last one is what `table.pack()` gives.
+      for _, array in ipairs{{}, llx.List{}, {n = 0}} do
+        expect(combine(array) == Track{event.EndOfTrackEvent(0)}).to.be_true()
+      end
     end
+    expect(#Track{}.events).to.be_equal_to(0)
+    expect(#Track(llx.List{}).events).to.be_equal_to(0)
   end)
 end)
 
@@ -268,7 +418,7 @@ describe('Arguments of methods of files', function()
   end)
 
   it('should be checked for channel states', function()
-    local file = new_file(1)
+    local file, marker = new_file(1), event.MarkerEvent(0, 'a')
     local states = file:get_channel_states(0)
     for _, value in ipairs{'x', {}, true} do
       expect_error('Tick must be a number',
@@ -277,9 +427,31 @@ describe('Arguments of methods of files', function()
         function() local _ = states:get(value) end)
       expect_error('Port must be a number',
         function() local _ = states:get(0, value) end)
+      expect_error('Port must be a number',
+        function() states:advance(marker, value) end)
+      expect_error('Event expected', function() states:advance(value) end)
     end
     expect_error('Channel must be 0-15, got 16',
       function() local _ = states:get(16) end)
+    -- Neither a channel event nor a reset may be sent to such a port.
+    for _, sent in ipairs{
+      event.ControllerChangeEvent(0, 0, 7, 100), midi.sysex.gm_reset(),
+    } do
+      expect_error('Port must be 0-255, got 256',
+        function() states:advance(sent, 256) end)
+      expect_error('Port must be an integer, got 0.5',
+        function() states:advance(sent, 0.5) end)
+    end
+  end)
+
+  it('should be checked for get_pattern', function()
+    local file = new_file(2)
+    expect(file:get_pattern(1)).to.be_equal_to(file.tracks[1])
+    -- There is no such pattern, but lists have a method of that name.
+    for _, index in ipairs{'insert', 'class', {}, true, 2, 0, 1.5} do
+      expect(file:get_pattern(index)).to.be_nil()
+    end
+    expect(file:get_pattern()).to.be_nil()
   end)
 end)
 
@@ -308,10 +480,21 @@ describe('Arguments of methods of maps', function()
       expect_error('Offset must be a number from 0',
         function() local _ = measures:position_to_tick(1, 1, value) end)
     end
-    expect_error('Tick', function() local _ = tempos:get_bpm() end)
-    expect_error('Tick', function() local _ = signatures:get() end)
+    expect_error('Tick', function() local _ = tempos:tick_to_seconds() end)
+    expect_error('Seconds', function() local _ = tempos:seconds_to_tick() end)
     expect_error('Beat',
       function() local _ = measures:position_to_tick(1, 5) end)
+  end)
+
+  it('should be the start by default', function()
+    local file = MidiFile{ticks = 96, tracks = {Track{
+      event.SetTempoEvent(0, 400000),
+      event.KeySignatureEvent(0, {sharps_flats = 2, is_minor = true}),
+      event.SetTempoEvent(9, 300000), event.KeySignatureEvent(0),
+      event.SetTempoEvent(9, 200000), event.KeySignatureEvent(0)}}}
+    expect(file:get_tempo_map():get_bpm()).to.be_equal_to(150)
+    expect(file:get_tempo_map():get_tempo()).to.be_equal_to(400000)
+    expect(file:get_key_signature_map():get().sharps_flats).to.be_equal_to(2)
   end)
 end)
 
@@ -323,6 +506,8 @@ describe('Arguments of methods of events', function()
       function() tempo:set_bpm(0) end)
     expect_error('Tempo must be', function() tempo:set_bpm(0.001) end)
     expect(tempo.tempo).to.be_equal_to(500000)
+    tempo:set_bpm(150)
+    expect(tempo.tempo).to.be_equal_to(400000)
 
     local offset = event.SMPTEOffsetEvent(0)
     expect_error('SMPTE hours', function() offset:set_offset(24, 0, 0, 0) end)
@@ -350,7 +535,81 @@ describe('Arguments of methods of events', function()
   end)
 end)
 
+describe('Methods that a subclass has of its own', function()
+  it('should be called', function()
+    local Drums = llx.class 'Drums' : extends(Track) {
+      transpose = function(self) return self:clone() end}
+    local file = MidiFile{ticks = 96, tracks = {
+      Drums{event.NoteBeginEvent(0, 3, 36, 100)}, new_track()}}
+    local transposed = file:transpose(2)
+    expect(transposed.tracks[1].events[1].note_number).to.be_equal_to(36)
+    expect(transposed.tracks[2].events[1].note_number).to.be_equal_to(62)
+
+    local SlowTempo = llx.class 'SlowTempo' : extends(event.SetTempoEvent) {
+      set_tempo = function(self, tempo)
+        event.SetTempoEvent.set_tempo(self, math.max(tempo, 300000))
+      end}
+    local tempo = SlowTempo(0, 500000)
+    tempo:set_bpm(300)
+    expect(tempo.tempo).to.be_equal_to(300000)
+  end)
+end)
+
 describe('Arguments of functions', function()
+  it('should be checked for when and where events are sent', function()
+    for _, build in ipairs{
+      midi.rpn_events, midi.nrpn_events, midi.controller_14bit_events,
+    } do
+      expect_error('Time delta must be 0-268435455, got -1',
+        function() local _ = build(-1, 0, 0, 0) end)
+      expect_error('Time delta must be a number',
+        function() local _ = build(nil, 0, 0, 0) end)
+      expect_error('Channel must be 0-15, got 16',
+        function() local _ = build(0, 16, 0, 0) end)
+      expect_error('Channel must be a number',
+        function() local _ = build(0, {}, 0, 0) end)
+    end
+    for _, name in ipairs{
+      'gm_reset', 'gm_off', 'gm2_reset', 'gs_reset', 'xg_reset',
+      'master_volume',
+    } do
+      local build = midi.sysex[name]
+      expect_error('Time delta must be 0-268435455, got -1',
+        function() local _ = build(-1, 0) end)
+      expect_error('Time delta must be a number',
+        function() local _ = build('x', 0) end)
+      expect(build(nil, 0).time_delta).to.be_equal_to(0)
+      expect(build(5, 0).time_delta).to.be_equal_to(5)
+    end
+  end)
+
+  it('should be checked for what is read', function()
+    for _, value in ipairs{5, 'x', true, {}, new_file(1), new_track().events} do
+      expect_error('Track expected',
+        function() local _ = midi.parameter_changes(value) end)
+      expect_error('Track expected',
+        function() local _ = midi.controller_14bit_changes(value) end)
+    end
+    for _, value in ipairs{5, 'x', true} do
+      expect_error('Event expected',
+        function() local _ = midi.sysex.is_reset(value) end)
+      expect_error('Options must be a table',
+        function() local _ = midi.note_name(61, value) end)
+      expect_error('Options must be a table',
+        function() local _ = midi.note_number('C4', value) end)
+    end
+    expect(midi.sysex.is_reset(new_track())).to.be_false()
+    for _, value in ipairs{{}, new_track(), true, 'x'} do
+      expect_error('Note must be a number',
+        function() local _ = midi.note_name(value) end)
+      expect_error('Parameter number must be a number',
+        function() local _ = midi.rpn_events(0, 0, value, 0) end)
+      expect_error('Controller must be a number',
+        function() local _ = midi.controller_14bit_events(0, 0, value, 0) end)
+    end
+    expect(midi.note_name(midi.percussion.cowbell)).to.be_equal_to('G#3')
+  end)
+
   it('should be checked for parameters and controllers', function()
     for _, build in ipairs{midi.rpn_events, midi.nrpn_events} do
       expect_error('Parameter number must be 0-16383, got 16384',
@@ -373,6 +632,9 @@ describe('Arguments of functions', function()
       function() local _ = midi.note_name(60, {middle_c_octave = 1.5}) end)
     expect_error('The octave of middle C must be a whole number',
       function() local _ = midi.note_number('C4', {middle_c_octave = 'x'}) end)
+    -- An integer where Lua has them
+    expect(tostring(midi.note_number('C4', {middle_c_octave = 3.0})))
+      .to.be_equal_to('72')
     expect_error('Note name must be a string',
       function() local _ = midi.note_number(5) end)
     expect_error('Sharps/flats', function() local _ = midi.key_name(8) end)
@@ -382,6 +644,8 @@ describe('Arguments of functions', function()
       function() local _ = midi.sysex.master_volume(0, 16384) end)
     expect_error('Event expected',
       function() local _ = midi.encode_message(5) end)
+    expect_error('Bytes must be a string',
+      function() local _ = midi.decode_messages(5) end)
     local message = event.SystemExclusiveEvent(0, {1})
     message.data[1] = 128
     expect_error('System exclusive data byte must be 0-127, got 128',

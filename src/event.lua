@@ -59,6 +59,7 @@ local writeUInt8be, writeVLQ = midi_io.writeUInt8be, midi_io.writeVLQ
 local assert_7bit = validation.assert_7bit
 local assert_channel = validation.assert_channel
 local assert_time_delta = validation.assert_time_delta
+local _enum_value = arguments.enum_value
 
 -- Channel voice event classes by command byte, filled in below
 local event_types = {}
@@ -147,17 +148,6 @@ local function _quote(text)
     if character == '"' or character == '\\' then return '\\' .. character end
     return compat.format('\\%03d', string.byte(character))
   end) .. '"'
-end
-
---- Reduce an enum member, such as an instrument, to its number.
--- Any other value is returned unchanged for validation to judge.
--- @local
-local function _enum_value(value)
-  if type(value) == 'table' then
-    local to_integer = llx.getmetafield(value, '__tointeger')
-    if to_integer then return to_integer(value) end
-  end
-  return value
 end
 
 --- Write a system message wrapped in an escape (0xF7) event.
@@ -1314,7 +1304,7 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
       type(bpm) == 'number' and bpm > 0, 'BPM must be a positive number')
     local tempo = math.floor(60000000 / bpm + 0.5)
     arguments.check(validation.validate_tempo(tempo))
-    self.tempo = tempo
+    self:set_tempo(tempo)
   end,
 
   __tostring = function(self)

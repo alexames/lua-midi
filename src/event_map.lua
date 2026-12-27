@@ -50,10 +50,11 @@ EventMap = class 'EventMap' {
 
   --- Get the event in effect at a tick.
   -- @function EventMap:get
-  -- @param tick number Absolute tick
+  -- @param tick number Absolute tick (default 0)
   -- @return TimedEvent The event, which belongs to the map; clone it before
   --   changing it or adding it to a track
   get = function(self, tick)
+    tick = tick or 0
     arguments.check(type(tick) == 'number', 'Tick must be a number')
     local low, high = 1, #self.changes
     while low < high do
