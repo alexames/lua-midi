@@ -1229,8 +1229,8 @@ Track = class 'Track' {
   -- MIDI Port event. The track gets longer if needed.
   --
   -- Add a Channel Prefix event together with its text. The track loses one
-  -- that none of its text uses if it would apply to the added text. One that
-  -- no added event uses or ends applies to the text that follows in the track.
+  -- that nothing in it uses if it would apply to the added text. One that no
+  -- added event uses or ends applies to later text of the track without one.
   -- @function Track:insert
   -- @param tick number Absolute tick that the delta times of the events
   --   count from

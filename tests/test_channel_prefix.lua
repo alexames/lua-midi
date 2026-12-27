@@ -453,6 +453,9 @@ describe('Editing', function()
       text(5, 'a'), prefix(4, 3), text(0, 'b'), END(0)})
     expect_track(track:insert(0, {prefix(0, 3), on(9, 3, 60, 1)}), Track{
       text(5, 'a'), on(4, 3, 60, 1), END(0)})
+    local message = event.SystemExclusiveEvent(9, {1})
+    expect_track(track:insert(0, {prefix(0, 3), message}), Track{
+      text(5, 'a'), prefix(4, 3), event.SystemExclusiveEvent(0, {1}), END(0)})
   end)
 
   it('should call a function with the events themselves', function()
