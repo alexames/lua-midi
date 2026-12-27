@@ -493,6 +493,12 @@ describe('Playing files together', function()
     expect_track(merged.tracks[2], expected[2])
   end)
 
+  it('should accept a division of 0', function()
+    local a = file(1, 100, Track{END(1)})
+    a.ticks = 0
+    expect(#MidiFile.merge{a, a}.tracks).to.be_equal_to(2)
+  end)
+
   it('should reset devices once, before everything else', function()
     local sysex = midi.sysex
     local gm, gs, xg = sysex.gm_reset, sysex.gs_reset, sysex.xg_reset

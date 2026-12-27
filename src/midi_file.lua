@@ -476,19 +476,43 @@ local function _with_same_division(files)
   return converted
 end
 
+--- List the events of tracks that play together in the order they are played.
+-- Simultaneous events come in the order of the tracks.
+-- @param tracks table Array of tracks
+-- @return table Array of tables with an `event`, its absolute `tick`, the
+--   index of its `track` and the `port` it is sent to
+-- @local
+local function _in_playing_order(tracks)
+  local entries = {}
+  for i, track in ipairs(tracks) do
+    local port = 0
+    for tick, event in track:absolute_events() do
+      if event.class == midi_event.PortChannelPrefixEvent then
+        port = event:get_port() or port
+      end
+      table.insert(entries, {
+        tick = tick, order = #entries, event = event, track = i, port = port})
+    end
+  end
+  table.sort(entries, function(a, b)
+    if a.tick ~= b.tick then return a.tick < b.tick end
+    return a.order < b.order
+  end)
+  return entries
+end
+
 --- List the messages before the first note of a file that reset a device.
 -- @param file MidiFile The file, which must not have format 2
 -- @return table Array of tables with an `event` and the `port` it is sent to
 -- @local
 local function _leading_resets(file)
   local resets = {}
-  for _, event, _, _, port in file:playback_events() do
+  for _, entry in ipairs(_in_playing_order(file.tracks)) do
+    local event = entry.event
     if event.class == midi_event.NoteBeginEvent and event.velocity > 0 then
       break
     end
-    if sysex.is_reset(event) then
-      table.insert(resets, {event = event, port = port})
-    end
+    if sysex.is_reset(event) then table.insert(resets, entry) end
   end
   return resets
 end
@@ -823,36 +847,20 @@ MidiFile = class 'MidiFile' {
   --   end
   -- end
   playback_events = function(self, pattern)
-    local entries = {}
-    for i, track in ipairs(self:_simultaneous_tracks(pattern)) do
-      local index = i
-      if self:is_format_2() then
-        -- Lists count negative indexes from their end.
-        index = pattern < 0 and #self.tracks + 1 + pattern or pattern
-      end
-      local port = 0
-      for tick, event in track:absolute_events() do
-        if event.class == midi_event.PortChannelPrefixEvent then
-          port = event:get_port() or port
-        end
-        table.insert(entries, {
-          tick = tick, order = #entries, event = event, track = index,
-          port = port})
-      end
-    end
-    table.sort(entries, function(a, b)
-      if a.tick ~= b.tick then return a.tick < b.tick end
-      return a.order < b.order
-    end)
-
+    local entries = _in_playing_order(self:_simultaneous_tracks(pattern))
     local tempos = self:get_tempo_map(pattern)
+    local index
+    if self:is_format_2() then
+      -- Lists count negative indexes from their end.
+      index = pattern < 0 and #self.tracks + 1 + pattern or pattern
+    end
     local i = 0
     return function()
       i = i + 1
       local entry = entries[i]
       if not entry then return nil end
       return tempos:tick_to_seconds(entry.tick), entry.event, entry.tick,
-        entry.track, entry.port
+        index or entry.track, entry.port
     end
   end,
 
