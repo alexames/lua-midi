@@ -156,8 +156,7 @@ describe('Ports and channel prefixes', function()
       Track{prefix(0, 4), text(5, 'b')},
     }
     expect(merged == Track{
-      port(0, 1), prefix(0, 3), prefix(0, 4),
-      on(1, 0, 60, 1), port(0, 0), on(0, 0, 62, 1),
+      port(0, 1), on(1, 0, 60, 1), port(0, 0), on(0, 0, 62, 1),
       port(2, 1), off(0, 0, 60, 0),
       prefix(2, 3), text(0, 'a'), prefix(0, 4), text(0, 'b'), END(0),
     }).to.be_true()
