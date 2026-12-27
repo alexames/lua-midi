@@ -501,34 +501,56 @@ local function _in_playing_order(tracks)
   return entries
 end
 
---- Find the messages that reset a device before the first note of a file.
--- The first note is that on the MIDI port that a message is sent to.
--- @param file MidiFile The file, which must not have format 2
--- @return table Array of entries with a message as `event`, its `tick` and
---   its `port`
--- @return table Set of these messages and of the channel events before them
---   on the same port, whose effect they undo
+-- Device numbers that most devices respond to: all, and the default one
+local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
+
+--- Find the messages with which a file resets devices before it plays, and
+-- what it sends before them.
+-- These resets come before the first note on their MIDI port. If there is no
+-- note, they come before the last channel event, as a reset after it prepares
+-- nothing.
+-- @param file MidiFile The file
+-- @return table Array of entries in the order they are played, each with a
+--   message or channel event as `event`, its `tick`, its `port` and whether it
+--   `is_undone` by a reset that most devices respond to
 -- @local
-local function _find_leading_resets(file)
-  local resets, is_undone = {}, {}
-  local has_note, sent = {}, {}  -- by port; channel events since the last reset
-  for _, entry in ipairs(_in_playing_order(file.tracks)) do
-    local event, port = entry.event, entry.port
-    if event.class == midi_event.NoteBeginEvent and event.velocity > 0 then
-      has_note[port] = true
-    elseif not has_note[port] then
-      sent[port] = sent[port] or {}
-      if event.channel then
-        table.insert(sent[port], event)
-      elseif sysex.is_reset(event) then
-        table.insert(resets, entry)
-        is_undone[event] = true
-        for _, undone in ipairs(sent[port]) do is_undone[undone] = true end
-        sent[port] = {}
-      end
+local function _find_opening(file)
+  local entries = _in_playing_order(file.tracks)
+  local sent = {}  -- by port, what comes before the first note
+  for _, entry in ipairs(entries) do
+    local event = entry.event
+    local list = sent[entry.port] or {}
+    sent[entry.port] = list
+    if not list.has_note and not midi_event.MetaEvent:__isinstance(event) then
+      table.insert(list, entry)
+      list.has_channel_event = list.has_channel_event or event.channel ~= nil
+      list.has_note =
+        event.class == midi_event.NoteBeginEvent and event.velocity > 0
     end
   end
-  return resets, is_undone
+
+  for _, list in pairs(sent) do
+    local is_followed = not list.has_channel_event
+    local is_opening, is_undone = false, false
+    for i = #list, 1, -1 do
+      local entry = list[i]
+      local event = entry.event
+      if event.channel then
+        is_followed = true
+      elseif is_followed and sysex.is_reset(event) then
+        is_opening = true
+        is_undone = is_undone or not event.data
+          or IS_COMMON_NUMBER[event.data[2]] ~= nil
+      end
+      entry.is_opening, entry.is_undone = is_opening, is_undone
+    end
+  end
+
+  local opening = {}
+  for _, entry in ipairs(entries) do
+    if entry.is_opening then table.insert(opening, entry) end
+  end
+  return opening
 end
 
 -- Meta events that apply to what follows them
@@ -1172,12 +1194,17 @@ MidiFile = class 'MidiFile' {
   --
   -- Messages that reset a device (see `sysex.is_reset`) would undo the
   -- settings of the other files. So a port only gets those of one file, the
-  -- first that sends any before its first note there. They come before
-  -- everything else, and a GS or XG mode that they turn on applies to all
-  -- files. To give a device time to reset, `shift` the files before. What a
-  -- file sends to channels before its own resets is left out too, as it has
-  -- no effect. Resets after the first note are only kept in the first file,
-  -- and undo the settings of all files.
+  -- first that resets it before its first note there. They are sent at the
+  -- start, after all that this file sends to the port before them, and a GS
+  -- or XG mode that they turn on applies to all files. To give a device time
+  -- to reset, `shift` the files before.
+  --
+  -- The other files lose their resets, and what they send to the port before
+  -- those that come before their first note there, as a reset undoes it. One
+  -- with a device number other than 7Fh (all) and 10h (the default) does not
+  -- count for that. Resets after the first note, or after the last channel
+  -- event of a file without notes on the port, are only kept in the first
+  -- file, and undo the settings of all files.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
@@ -1186,24 +1213,25 @@ MidiFile = class 'MidiFile' {
   -- local song = MidiFile.merge{melody, accompaniment}
   merge = function(files)
     local parts = {}
-    local moved = {}  -- the resets to send first
+    local moved = {}  -- what to send first
     local reset_by = {}  -- by port, the index of the file whose resets it gets
     for i, file in ipairs(files) do
       -- In a copy, every event is an object of its own.
       local part = file:clone()
-      local resets, is_undone = _find_leading_resets(part)
-      -- Those of the first file can stay if they come at tick 0, as what the
-      -- other files send there follows.
-      local last = resets[#resets]
+      local opening = _find_opening(part)
+      -- That of the first file can stay if it is at tick 0, as what the other
+      -- files send there follows.
+      local last = opening[#opening]
       local is_changed = i > 1 or last and last.tick > 0
-      for _, reset in ipairs(resets) do
-        reset_by[reset.port] = reset_by[reset.port] or i
-        if is_changed and reset_by[reset.port] == i then
-          table.insert(moved, reset)
-        end
+      local is_left_out = {}
+      for _, entry in ipairs(opening) do
+        reset_by[entry.port] = reset_by[entry.port] or i
+        local is_moved = is_changed and reset_by[entry.port] == i
+        if is_moved then table.insert(moved, entry) end
+        is_left_out[entry.event] = is_moved or entry.is_undone
       end
       parts[i] = not is_changed and part or part:filter(function(event)
-        return not is_undone[event] and (i == 1
+        return not is_left_out[event] and (i == 1
           or not IS_FILE_SETTING[_class_of(event)]
             and not sysex.is_reset(event))
       end)

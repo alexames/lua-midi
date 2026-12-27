@@ -474,7 +474,8 @@ describe('Playing files that reset devices together', function()
       Track{gm(2), on(1, 1, 60, 0), event.SystemResetEvent(0),
         program(1, 1, 6), END(0)})
     expect_merged({song(program(0, 0, 5)), late, song(xg(0))},
-      track(gm(0), event.SystemResetEvent(0), gs(0), program(0, 0, 5)),
+      track(gm(0), on(0, 1, 60, 0), event.SystemResetEvent(0), gs(0),
+        program(0, 0, 5)),
       Track{on(9, 0, 60, 1), END(0)}, Track{program(4, 1, 6), END(0)},
       track())
     expect_track(late.tracks[1], Track{gs(4), on(5, 0, 60, 1), xg(0), END(0)})
@@ -505,14 +506,17 @@ describe('Playing files that reset devices together', function()
     expect_merged({song(program(0, 0, 4), gm(0), program(0, 0, 5)),
       song(gs(0))}, track(program(0, 0, 4), gm(0), program(0, 0, 5)), track())
     -- A late one would undo what the other files send before it.
-    expect_merged({song(name(0, 'a'), gm(1)), song(gs(0), bend(0, 1, 5))},
-      Track{name(0, 'a'), gm(0), on(4, 0, 60, 1), off(9, 0, 60, 0), END(0)},
+    expect_merged({
+      song(name(0, 'a'), tempo(0, 1), program(0, 0, 4), gm(1)),
+      song(gs(0), bend(0, 1, 5))},
+      Track{name(0, 'a'), tempo(0, 1), program(0, 0, 4), gm(0),
+        on(4, 0, 60, 1), off(9, 0, 60, 0), END(0)},
       track(bend(0, 1, 5)))
     -- Those after the first note stay.
     expect_merged({
       file(100, track(), track(gm(0), sysex.master_volume(0, 9), gs(1), xg(5))),
       song(gm(0))},
-      track(gm(0), gs(0)), track(sysex.master_volume(0, 9), xg(6)), track())
+      track(gm(0), sysex.master_volume(0, 9), gs(0)), track(xg(6)), track())
     expect_merged({
       file(100, Track{on(0, 0, 60, 1), off(5, 0, 60, 0), gm(1), END(0)}),
       song(gs(0))},
@@ -523,11 +527,42 @@ describe('Playing files that reset devices together', function()
     local volume, same = sysex.master_volume(0, 9), program(0, 0, 5)
     local early = song(same, bend(0, 1, 6), volume, gm(1), same, port(0, 1),
       program(0, 0, 7))
-    local left = track(volume, program(1, 0, 5), port(0, 1), program(0, 0, 7))
+    local left = track(program(1, 0, 5), port(0, 1), program(0, 0, 7))
     expect_merged({song(gs(0)), early}, track(gs(0)), left)
-    local first = left:clone()
-    table.insert(first.events, 1, gm(0))
-    expect_merged({early, early}, first, left)
+    -- The one whose resets are used keeps it, but before them.
+    expect_merged({early, early}, track(same, bend(0, 1, 6), volume, gm(0),
+      program(1, 0, 5), port(0, 1), program(0, 0, 7)), left)
+  end)
+
+  it('should keep what is only reset on some devices', function()
+    local function reset(number)
+      local message = gs(0)
+      message.data[2] = number
+      return message
+    end
+    local volume = sysex.master_volume(0, 9)
+    for _, number in ipairs{0x10, 0x7F} do
+      local other = song(program(0, 0, 3), reset(0), program(0, 0, 4),
+        reset(number), program(0, 0, 5), volume, reset(0), program(0, 0, 6))
+      expect_merged({song(gm(0)), other}, track(gm(0)),
+        track(program(0, 0, 5), volume, program(0, 0, 6)))
+      expect_merged({song(), other},
+        track(program(0, 0, 3), reset(0), program(0, 0, 4), reset(number),
+          program(0, 0, 5), volume, reset(0)), track(program(0, 0, 6)))
+    end
+    expect_merged(
+      {song(gm(0)), song(program(0, 0, 4), event.SystemResetEvent(0))},
+      track(gm(0)), track())
+  end)
+
+  it('should not count a reset at the end of settings', function()
+    local settings = file(100, Track{program(0, 0, 4), gm(9), END(0)})
+    expect_merged({settings, song()}, settings.tracks[1], track())
+    expect_merged({song(), settings}, track(), Track{program(0, 0, 4), END(9)})
+    -- But it can come before some.
+    expect_merged({song(), file(100, Track{
+        program(0, 0, 4), gm(9), program(0, 0, 5), gs(0), END(0)})},
+      track(program(0, 0, 4), gm(0)), Track{program(9, 0, 5), END(0)})
   end)
 
   it('should do so for every port', function()
@@ -541,14 +576,15 @@ describe('Playing files that reset devices together', function()
     expect_merged({song(), file(100,
         Track{gs(0), on(0, 0, 60, 1), END(0)},
         Track{port(0, 1), program(0, 0, 4), xg(0), on(0, 0, 60, 1), END(0)})},
-      track(gs(0), port(0, 1), xg(0), port(0, 0)),
+      track(gs(0), port(0, 1), program(0, 0, 4), xg(0), port(0, 0)),
       Track{on(0, 0, 60, 1), END(0)},
       Track{port(0, 1), on(0, 0, 60, 1), END(0)})
     -- Neither are their settings.
     expect_merged({song(), file(100,
-        Track{program(0, 0, 4), port(0, 1), program(0, 0, 5), xg(0), END(0)})},
-      track(port(0, 1), xg(0), port(0, 0)),
-      Track{program(0, 0, 4), port(0, 1), END(0)})
+        Track{program(0, 0, 4), port(0, 1), program(0, 0, 5), xg(0),
+          on(0, 0, 60, 1), END(0)})},
+      track(port(0, 1), program(0, 0, 5), xg(0), port(0, 0)),
+      Track{program(0, 0, 4), port(0, 1), on(0, 0, 60, 1), END(0)})
   end)
 
   it('should tell their order before ticks are rounded', function()
