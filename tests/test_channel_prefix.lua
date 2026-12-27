@@ -53,6 +53,62 @@ describe('Slicing channels with settings', function()
   end)
 end)
 
+describe('Splitting', function()
+  local sysex, port = event.SystemExclusiveEvent, event.PortChannelPrefixEvent
+  local function volume(delta, channel, value)
+    return event.ControllerChangeEvent(delta, channel, 7, value)
+  end
+
+  local function check(track, ...)
+    local split = track:split_channels()
+    local expected = {...}
+    expect(#split).to.be_equal_to(#expected)
+    for i, part in ipairs(split) do expect_track(part, expected[i]) end
+  end
+
+  it('should keep system messages in order', function()
+    check(Track{
+      prefix(0, 3), sysex(0, {1}), on(0, 0, 60, 1), sysex(0, {2, 2}),
+      on(9, 3, 60, 1), END(0),
+    }, Track{END(9)}, Track{
+      prefix(0, 3), sysex(0, {1}), on(0, 0, 60, 1), sysex(0, {2, 2}), END(9),
+    }, Track{on(9, 3, 60, 1), END(0)})
+    -- There is no order to keep between ticks or ports.
+    check(Track{
+      prefix(0, 3), sysex(0, {1}), port(0, 1), on(0, 0, 60, 1),
+      sysex(0, {2, 2}), sysex(9, {3}), on(0, 3, 60, 1), END(0),
+    }, Track{
+      port(0, 1), sysex(0, {2, 2}), sysex(9, {3}), END(0),
+    }, Track{port(0, 1), on(0, 0, 60, 1), END(9)}, Track{
+      prefix(0, 3), sysex(0, {1}), port(9, 1), on(0, 3, 60, 1), END(0),
+    })
+  end)
+
+  it('should keep system messages after settings of their tick', function()
+    check(Track{
+      volume(0, 0, 1), volume(0, 9, 2), sysex(0, {1}), volume(0, 9, 3),
+      on(0, 12, 60, 1), sysex(9, {2}), END(0),
+    }, Track{sysex(9, {2}), END(0)}, Track{volume(0, 0, 1), END(9)}, Track{
+      volume(0, 9, 2), sysex(0, {1}), volume(0, 9, 3), END(9),
+    }, Track{on(0, 12, 60, 1), END(9)})
+    -- What follows takes precedence, except for note offs.
+    check(Track{
+      volume(0, 2, 1), sysex(0, {1}), on(0, 1, 60, 1), on(0, 0, 60, 0),
+      off(0, 0, 61, 0), END(0),
+    }, Track{END(0)}, Track{on(0, 0, 60, 0), off(0, 0, 61, 0), END(0)}, Track{
+      sysex(0, {1}), on(0, 1, 60, 1), END(0),
+    }, Track{volume(0, 2, 1), END(0)})
+  end)
+
+  it('should not move system messages because of notes', function()
+    check(Track{
+      on(0, 3, 60, 1), sysex(0, {1}), off(9, 3, 60, 0), sysex(0, {2}), END(0),
+    }, Track{sysex(0, {1}), sysex(9, {2}), END(0)}, Track{
+      on(0, 3, 60, 1), off(9, 3, 60, 0), END(0),
+    })
+  end)
+end)
+
 describe('Merging', function()
   local named = Track{prefix(0, 3), name(0, 'A'), on(9, 3, 60, 1), END(0)}
 
