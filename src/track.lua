@@ -819,6 +819,57 @@ Track = class 'Track' {
     return tick
   end,
 
+  --- Find the first track name event.
+  -- @return SequenceNameEvent|nil The first one without a MIDI Channel
+  --   Prefix, which would make it the name of a channel
+  -- @return SequenceNameEvent|nil The first one of all
+  -- @local
+  _find_name = function(self)
+    local routing = _new_routing()
+    local first
+    for _, event in ipairs(self.events) do
+      routing:advance(event)
+      if event.class == midi_event.SequenceNameEvent then
+        first = first or event
+        if not routing.prefix then return event, first end
+      end
+    end
+    return nil, first
+  end,
+
+  --- Get the name of the track.
+  -- This is the first one if there are several. In the first track of a file
+  -- whose tracks play together, it is the name of the whole song. A name with
+  -- a MIDI Channel Prefix is that of a channel, and is only used if there is
+  -- no other.
+  -- @return string|nil The name, or nil if the track has none
+  get_name = function(self)
+    local own, first = self:_find_name()
+    local event = own or first
+    return event and event:get_text()
+  end,
+
+  --- Set the name of the track.
+  -- This changes the track itself: its first name, or if it has none, one is
+  -- added at the start. Names with a MIDI Channel Prefix, which are those of
+  -- channels, are left alone.
+  -- @function Track:set_name
+  -- @param name string The name
+  set_name = function(self, name)
+    assert(type(name) == 'string', 'Name must be a string')
+    local event = self:_find_name()
+    if event then
+      event:set_text(name)
+      return
+    end
+    -- A sequence number comes before everything else.
+    local first = self.events[1]
+    local has_number =
+      first and first.class == midi_event.SetSequenceNumberEvent
+    table.insert(self.events, has_number and 2 or 1,
+      midi_event.SequenceNameEvent(0, name))
+  end,
+
   --- Get the notes of the track.
   -- Pairs each note on with the note off that ends it. A note on with
   -- velocity 0 counts as a note off.
@@ -1309,9 +1360,10 @@ Track = class 'Track' {
   --     repeated there: tempo, time and key signature, track and instrument
   --     name, and for each channel the program with its bank, controllers,
   --     parameters (RPN and NRPN), pitch bend and channel pressure. System
-  --     exclusive messages are not repeated. Instrument names are repeated
-  --     for each MIDI Channel Prefix. The last prefix also applies to later
-  --     text if no channel event lies between them.
+  --     exclusive messages are not repeated. Of several track names at one
+  --     tick the first is repeated, see `get_name`. Names are repeated for
+  --     each MIDI Channel Prefix. The last prefix also applies to later text
+  --     if no channel event lies between them.
   -- @return Track A new track
   slice = function(self, start, finish, options)
     return Track._slice_together({self}, start, finish, options)[1]
