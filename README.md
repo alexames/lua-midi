@@ -44,11 +44,20 @@ for _, note in ipairs(song.tracks[1]:get_notes()) do
   print(tempo_map:tick_to_seconds(note.start), note)
 end
 
+-- Read and change track names
+for _, named in ipairs(song.tracks) do print(named:get_name()) end
+song.tracks[1]:set_name('My Song')
+
 -- Go through the events of all tracks in the order they are played
 for seconds, event, tick, track, port in song:playback_events() do
-  if event.class == midi.event.MarkerEvent then
-    print(seconds, event:get_text())
+  if event.class == midi.event.ProgramChangeEvent then
+    print(seconds, event.channel, event.new_program_number)
   end
+end
+
+-- List markers, lyrics or other text with their times
+for _, marker in ipairs(song:get_texts(midi.event.MarkerEvent)) do
+  print(marker.seconds, marker.text)
 end
 
 -- Look up the time and key signature in effect at a tick
