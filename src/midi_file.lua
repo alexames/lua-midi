@@ -475,6 +475,24 @@ local function _recover_tracks(data, tracks_count, options, warnings)
   return tracks, finish
 end
 
+--- Find the track after a chunk whose length is wrong.
+-- If it is too long, that is a track that starts within the chunk and ends
+-- after it. Other tracks within the chunk are part of its data.
+-- @param data string Everything after the header chunk
+-- @param start number The position of the data of the chunk
+-- @param finish number The position after the chunk according to its length
+-- @return number|nil The position of the track, or nil if there is none
+-- @local
+local function _find_track_after(data, start, finish)
+  local track = _find_track(data, start)
+  while track and track < finish do
+    local track_end = track + 8 + _uint32_at(data, track + 4)
+    if track_end > finish and _is_chunk(data, track_end) then break end
+    track = _find_track(data, track + 8)
+  end
+  return track
+end
+
 --- Count the tracks from a position on.
 -- Those in the data of other chunks do not count.
 -- @param data string Everything after the header chunk
@@ -494,6 +512,8 @@ local function _count_tracks(data, position)
       end
     elseif not _is_chunk(data, position) or after > #data + 1 then
       after = _find_track(data, position)
+    elseif not _is_chunk(data, after) then
+      after = _find_track_after(data, position + 8, after)
     end
     position = after
   end
@@ -1160,13 +1180,15 @@ MidiFile = class 'MidiFile' {
   --   missing from the end of the file are left out, and a format that does
   --   not exist or does not allow the number of tracks is read as 1. The
   --   result can be written to a file that is not damaged. The file header
-  --   still has to be valid. A file handle is read to its end.
+  --   still has to be valid. A file handle is read to its end, or in a RIFF
+  --   file, to that of the MIDI data.
   -- @return MidiFile Parsed MIDI file
   -- @return table|nil With `lenient`, an array with a table for everything
   --   that was repaired or left out, empty for a sound file: `message`, a
   --   string, and `track`, the index of the track, if it is about one.
-  --   There is none for chunks of other types and for other data after the
-  --   end of the last track, as they are not part of the music.
+  --   There is none for what is not part of the music: chunks of other
+  --   types, further data in the file header, zeros that pad a track, and
+  --   other data after the end of the last track.
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')

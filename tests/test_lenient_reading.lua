@@ -102,6 +102,7 @@ describe('Bytes after End of Track', function()
         .to.be_equal_to('Ignored data after the End of Track event')
     end
     expect_ignored(file(1, chunk(extended)):sub(1, -2), whole)
+    expect_ignored(file(1, chunk(NOTE .. END_BYTES .. '\1', 0xFFFFFFFF)), whole)
     expect_ignored(file(1, chunk(extended, 0xFFFFFFFF)), whole)
     for _, length in ipairs{0, 4, 0xFFFFFFFF} do
       expect_ignored(file(2, chunk(extended, length), sound), whole, whole)
@@ -179,10 +180,52 @@ describe('More tracks than the header declares', function()
     local other = 'XFKM' .. uint32(8 + #body) .. chunk(body)
     expect(expect_ignored(1, chunk(body), chunk(body), other))
       .to.be_equal_to(1)
-    for _, junk in ipairs{'\1\2', '\1\2\3\4\0\0\0\1', 'XFIH\0\0\4\0'} do
+    for _, junk in ipairs{
+      '\1\2', '\1\2\3\4\0\0\0\1', '\1\2\3\4\0\0\0\16', 'XFIH\0\0\4\0',
+    } do
       expect(expect_ignored(1, chunk(body), junk, chunk(body)))
         .to.be_equal_to(1)
     end
+    -- Here the length is beyond the data of a track that cannot be read.
+    local unreadable = file(1, chunk('\0\60\1' .. body, 900), chunk(body))
+    local warnings = expect_tracks(unreadable, Track{})
+    expect(#warnings).to.be_equal_to(2)
+    expect(warnings[2].message)
+      .to.be_equal_to('Expected 1 tracks, ignored 1 more')
+    -- The text looks like a track.
+    warnings =
+      expect_tracks(file(0, chunk('\0\255\1\8MTrk\0\0\0\0' .. END_BYTES)))
+    expect(#warnings).to.be_equal_to(1)
+    expect(warnings[1].message)
+      .to.be_equal_to('Expected 0 tracks, ignored 1 more')
+    -- There is no track without a length.
+    expect(#expect_tracks(file(1, chunk(body), 'MTrk'), whole))
+      .to.be_equal_to(0)
+  end)
+
+  it('should be found after chunks of other types with wrong lengths',
+  function()
+    local body = NOTE .. END_BYTES
+    local function count(length, data, ...)
+      local warnings = expect_tracks(
+        file(1, chunk(body), 'XFIH' .. uint32(length) .. data, ...), whole)
+      expect(#warnings).to.be_equal_to(1)
+      return tonumber(warnings[1].message
+        :match('^Expected 1 tracks, ignored (%d+) more$'))
+    end
+    for length = 0, 17 do
+      expect(count(length, 'ab', chunk(body))).to.be_equal_to(1)
+      expect(count(length, 'ab', chunk(body), chunk(body), chunk(body)))
+        .to.be_equal_to(3)
+    end
+    expect(count(2, 'a', chunk(body))).to.be_equal_to(1)
+    -- Whole tracks within a chunk are part of its data.
+    for length = 18, 33 do
+      expect(count(length, 'ab', chunk(body), chunk(body), chunk(body)))
+        .to.be_equal_to(2)
+    end
+    expect(count(33, 'a' .. chunk(body) .. chunk(body), '\1', chunk(body)))
+      .to.be_equal_to(1)
   end)
 
   it('should not be mistaken for the data of other chunks', function()
@@ -192,6 +235,11 @@ describe('More tracks than the header declares', function()
       expect(#expect_tracks(file(1, chunk(body), other, rest), whole))
         .to.be_equal_to(0)
     end
+    -- This one would end after the chunk, but nothing follows it there.
+    other = 'XFKM' .. uint32(8) .. 'MTrk' .. uint32(9) .. '\r'
+    expect(#expect_tracks(file(1, chunk(body), other), whole))
+      .to.be_equal_to(0)
+    other = 'XFKM' .. uint32(8 + #body) .. chunk(body)
     -- Also if the track ends at an unreadable event
     expect(#expect_tracks(file(1, chunk('\0\60\1' .. body), other), Track{}))
       .to.be_equal_to(1)
@@ -424,6 +472,20 @@ describe('Reading a damaged file by name', function()
 end)
 
 describe('Warnings', function()
+  it('should tell about data between the tracks', function()
+    local body = NOTE .. END_BYTES
+    local warnings = expect_tracks(file(2, chunk(body), 'junk'), whole)
+    expect(#warnings).to.be_equal_to(2)
+    expect(warnings[1].message)
+      .to.be_equal_to('Skipped data that is not a chunk')
+    expect(warnings[2].message).to.be_equal_to('Expected 2 tracks, found 1')
+    -- The type of a chunk can hold any printable characters.
+    warnings = expect_tracks(
+      file(2, chunk(body), 'a b \0\0\0\1x', chunk(body, 4)), whole, whole)
+    expect(#warnings).to.be_equal_to(1)
+    expect(warnings[1].message).to.be_equal_to('Track has a wrong length')
+  end)
+
   it('should tell about data before the first track', function()
     for _, junk in ipairs{'\1\2', 'XFIH\1\0\0\0'} do
       local warnings =

@@ -965,9 +965,9 @@ MetaEvent = class 'MetaEvent' : extends(TimedEvent) {
   end,
 
   --- Read a meta event from file.
+  -- Events whose data is read into fields are read without data beyond that.
   -- @param file file Binary input file handle
   -- @param time_delta number Delta time already read
-  -- Events whose data is read into fields are read without data beyond that.
   -- @param context table Optional read context. If it is lenient, an event
   --   whose data is invalid is returned as an empty TextEvent, which keeps
   --   the time of those after it.
