@@ -628,10 +628,11 @@ end
 local function _new_note_entries(note, index, is_ended)
   local on = midi_event.NoteBeginEvent(
     0, note.channel, note.note_number, note.velocity)
-  local key = _note_key(note.port, on)
+  local port = note.port or 0
+  local key = _note_key(port, on)
   local finish = is_ended and note.start + note.duration or math.huge
   local function new_entry(tick, event, is_start)
-    return {tick = tick, event = event, port = note.port, key = key,
+    return {tick = tick, event = event, port = port, key = key,
       start = note.start, finish = finish, index = index, is_start = is_start}
   end
   return new_entry(note.start, on, true),
@@ -657,6 +658,7 @@ end
 --- Write changed notes back to the entries of a track.
 -- Events that stay on their tick, port and channel keep their place. Others
 -- are moved: note offs before all else at their tick, and note ons after it.
+-- A note without length then ends right after its start.
 -- @param entries table Array of entries with their ports
 -- @param note_pairs table The notes among them, see `_pair_notes`, each with
 --   the `note` to write, or nil to leave it out
@@ -674,7 +676,7 @@ local function _replace_notes(entries, note_pairs, length)
     if note then
       local start, ending = _new_note_entries(note, i,
         note.is_terminated ~= false or note.start + note.duration < length)
-      local is_same_channel = note.port == pair.port
+      local is_same_channel = start.port == pair.port
         and note.channel == on.event.channel
       local place = starts
       if is_same_channel and start.tick == pair.start then
@@ -682,9 +684,12 @@ local function _replace_notes(entries, note_pairs, length)
       end
       table.insert(place, start)
       if ending then
-        place = ends
-        if is_same_channel and ending.tick == pair.finish then
+        local has_length = ending.tick > start.tick
+        if is_same_channel and ending.tick == pair.finish
+            and (has_length or start.former_key) then
           place, ending.former_key = places[off], pair.key
+        elseif has_length then
+          place = ends
         end
         table.insert(place, ending)
         -- A note on with velocity 0 can stay one.
@@ -716,30 +721,38 @@ local function _is_note_before(entry, other)
   return entry.index < other.index
 end
 
---- Whether entries with one key at one tick were together before, and are
--- still in the right order.
+--- Whether entries with one key at one tick are in the right order already;
+-- see `_arrange_notes`.
 -- @local
-local function _is_settled(group)
-  local last = {}  -- the last note on and the last note off
+local function _is_arranged(group)
+  local start, ending  -- the last note on and the last note off
+  local former_key  -- that of all note ons, or false if they differ
   for _, entry in ipairs(group) do
-    local before = last[entry.is_start]
-    if not entry.former_key or entry.former_key ~= group[1].former_key
-        or before and _is_note_before(entry, before) then
-      return false
+    if entry.is_start then
+      if start and _is_note_before(entry, start) then return false end
+      local is_same = not start or entry.former_key == former_key
+      former_key = is_same and entry.former_key or false
+      start = entry
+    else
+      if ending and _is_note_before(entry, ending) then return false end
+      local has_length = entry.start < entry.tick
+      if has_length and start and entry.former_key ~= former_key then
+        return false
+      end
+      ending = entry
     end
-    last[entry.is_start] = entry
   end
   return true
 end
 
---- Arrange entries with one key at one tick; see `_arrange_notes`.
+--- Put entries with one key at one tick in order; see `_arrange_notes`.
 -- @param group table Array of the entries in order
 -- @param places table By entry, the array of those to put in its place; it is
 --   added to
 -- @local
 local function _arrange_group(group, places)
   local starts, ends = {}, {}
-  local short_ends = {}  -- the note offs of notes without length
+  local short_ends = {}  -- by index, the note offs of notes without length
   local start_places, end_places = {}, {}  -- of what was not moved, in order
   for _, entry in ipairs(group) do
     places[entry] = {}
@@ -747,7 +760,7 @@ local function _arrange_group(group, places)
       table.insert(starts, entry)
       if entry.former_key then table.insert(start_places, entry) end
     elseif entry.start == entry.tick then
-      table.insert(short_ends, entry)
+      short_ends[entry.index] = entry
     else
       table.insert(ends, entry)
       -- Notes end before others start.
@@ -758,7 +771,6 @@ local function _arrange_group(group, places)
   end
   table.sort(starts, _is_note_before)
   table.sort(ends, _is_note_before)
-  table.sort(short_ends, _is_note_before)
 
   -- Moved note offs come first, or right after one that was not moved.
   local kept_count, place = 0, group[1]
@@ -771,27 +783,26 @@ local function _arrange_group(group, places)
   end
 
   -- Moved note ons come last, or right before one that was not moved.
-  local short_count = 0
   kept_count = 0
   for _, start in ipairs(starts) do
     place = start_places[kept_count + 1] or group[#group]
     table.insert(places[place], start)
-    if start.finish == start.tick then
-      short_count = short_count + 1
-      table.insert(places[place], short_ends[short_count])
-    end
+    table.insert(places[place], short_ends[start.index])  -- if there is one
     if start.former_key then kept_count = kept_count + 1 end
   end
 end
 
 --- Arrange the events of notes that share a tick, port, channel and number.
--- Notes end before others start, as a device could take a note off to end
--- both, but those without length end right after their own start. Each note
--- off ends its own note, unless a note lies within another. Events that were
--- not moved keep their places if possible.
+-- Each note off then ends its own note, unless a note lies within another.
+-- Notes also end before others start, as a device could take a note off to
+-- end both, unless they had the same key before and ended after that.
+--
+-- Where all of this is so already, nothing is moved. Elsewhere, events that
+-- were not moved before share the places they had, others are put around
+-- them, and notes without length end right after they start.
 -- @param entries table Array of entries in order. Those of notes come from
 --   `_new_note_entries`. If they were not moved, they also have the key they
---   had before as `former_key`, and those with the same one were together.
+--   had before as `former_key`. No note ends before its start.
 -- @return table A new array of the same entries
 -- @local
 local function _arrange_notes(entries)
@@ -810,9 +821,7 @@ local function _arrange_notes(entries)
   end
   local places = {}
   for _, group in ipairs(groups) do
-    if #group > 1 and not _is_settled(group) then
-      _arrange_group(group, places)
-    end
+    if not _is_arranged(group) then _arrange_group(group, places) end
   end
   return _with_places(entries, places)
 end
@@ -927,10 +936,10 @@ Track = class 'Track' {
   --- Create a track from notes, the counterpart of `get_notes`.
   -- A note that is not terminated gets no note off, but the track lasts at
   -- least until its end. A note off is taken to end the oldest sounding note
-  -- of its pitch, so where a note starts after another of the same port,
-  -- channel and number and ends before it, reading the track back swaps their
-  -- ends. MIDI Port events are added where notes are on another port than
-  -- those before.
+  -- of its pitch. So where a note starts after another of the same port,
+  -- channel and number, and that one ends later or is not terminated, reading
+  -- the track back swaps their ends. MIDI Port events are added where notes
+  -- are on another port than those before.
   -- @param notes table Array of `Note` objects in any order
   -- @return Track A new track
   -- @raise error if a start or duration is negative or not a whole number,
@@ -1041,6 +1050,7 @@ Track = class 'Track' {
   -- notes come to share a tick, port, channel and number, those that end
   -- there do so before others start, and in an order that lets each keep its
   -- own note off, unless one lies within another; see `Track.from_notes`.
+  -- For that, notes that were there before can trade places.
   --
   -- Notes with `is_terminated` false have no note off if they last until the
   -- end of the track, which gets longer if a note needs it. Note offs without

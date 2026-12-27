@@ -251,6 +251,20 @@ describe('Building from notes', function()
       on(0, 0, 60, 3), on(0, 0, 64, 2), on(0, 0, 60, 1), off(5, 0, 60, 0),
       on(0, 0, 62, 4), off(0, 0, 62, 0), on(0, 0, 60, 5), off(2, 0, 60, 0),
       off(2, 0, 64, 0), off(0, 0, 60, 0), END(0)}).to.be_true()
+    -- The first and the last one end together, but were not listed so.
+    expect(Track.from_notes{
+      Note(2, 3, 0, 60, 1, 7), Note(5, 4, 0, 60, 2, 8), Note(1, 4, 0, 64, 3),
+      Note(0, 5, 0, 60, 4, 9)} == Track{
+      on(0, 0, 60, 4), on(1, 0, 64, 3), on(1, 0, 60, 1), off(3, 0, 60, 9),
+      off(0, 0, 64, 0), off(0, 0, 60, 7), on(0, 0, 60, 2), off(4, 0, 60, 8),
+      END(0)}).to.be_true()
+  end)
+
+  it('should put notes without a port on port 0', function()
+    local note = {start = 1, duration = 5, channel = 2, note_number = 60,
+      velocity = 3, release_velocity = 4, is_terminated = true}
+    expect(Track.from_notes{note} ==
+      Track{on(1, 2, 60, 3), off(5, 2, 60, 4), END(0)}).to.be_true()
   end)
 
   it('should say where it was called with a wrong note', function()

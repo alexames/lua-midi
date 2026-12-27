@@ -43,9 +43,13 @@ describe('Changing notes', function()
     for i, note in ipairs(notes) do
       expect(note == expected[i]).to.be_true()
     end
-    -- A channel prefix without data has no effect.
-    local without_channel = Track{prefix(0, {}), text(1, 'a'), END(0)}
-    expect_mapped(without_channel, function() end, without_channel)
+    -- A channel prefix without data has no effect, and other channel events
+    -- end one as well.
+    for _, other in ipairs{
+        Track{prefix(0, {}), text(1, 'a'), END(0)},
+        Track{prefix(0, 3), program(0, 0, 5), text(0, 'a'), END(0)}} do
+      expect_mapped(other, function() end, other)
+    end
   end)
 
   it('should keep the place of notes that sound different', function()
@@ -142,6 +146,12 @@ describe('Changing notes', function()
       on(0, 0, 60, 1), prefix(1, 3), off(1, 0, 62, 0), text(1, 'a'),
       off(1, 0, 60, 0), END(0)}, function(note) note.note_number = 62 end,
       Track{on(0, 0, 62, 1), text(3, 'a'), off(1, 0, 62, 0), END(0)})
+    -- The same goes for system exclusive messages.
+    local message = event.SystemExclusiveEvent
+    expect(Track{
+      on(0, 0, 60, 1), prefix(1, 3), off(1, 0, 60, 0), message(1, {1, 2}),
+      END(0)}:map_notes(function() end) ==
+      Track{message(3, {1, 2}), END(0)}).to.be_true()
     -- Text with the prefix is at the same tick.
     expect(Track{
       prefix(0, 3), text(1, 'a'), on(0, 0, 60, 1), text(0, 'b'),
@@ -174,6 +184,17 @@ describe('Changing notes', function()
   end)
 
   it('should end notes before all others that start', function()
+    -- The second and the third one trade places, as that one now ends first.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), off(3, 0, 60, 6), on(2, 0, 60, 2), program(0, 0, 5),
+      on(0, 0, 60, 3), off(1, 0, 60, 7), off(1, 0, 60, 8), on(1, 0, 60, 4),
+      off(1, 0, 60, 9), END(0)}, function(note)
+      if note.velocity == 4 then note.start = 5 end
+      note.duration = ({5, 8, 7, 9})[note.velocity]
+    end, Track{
+      on(0, 0, 60, 1), off(5, 0, 60, 6), on(0, 0, 60, 3), program(0, 0, 5),
+      on(0, 0, 60, 2), on(0, 0, 60, 4), off(7, 0, 60, 8), off(1, 0, 60, 7),
+      off(1, 0, 60, 9), END(0)})
     expect_mapped(Track{
       on(0, 0, 62, 1), on(4, 0, 60, 2), off(1, 0, 60, 0), on(0, 0, 60, 3),
       off(0, 0, 62, 9), off(5, 0, 60, 8), END(0)}, function(note)
@@ -235,6 +256,15 @@ describe('Changing notes', function()
       function(note) note.duration = 10 - note.start end, Track{
       on(0, 0, 60, 1), on(5, 0, 60, 2), control(5, 0, 64, 127),
       off(0, 0, 60, 11), off(0, 0, 60, 22), END(2)})
+    -- Of three, the last one comes to start second.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(1, 0, 60, 2), on(1, 0, 60, 3), off(3, 0, 60, 11),
+      off(1, 0, 60, 22), off(1, 0, 60, 33), END(0)}, function(note)
+      if note.velocity == 2 then note.start = 4 end
+      note.duration = 10 - note.start
+    end, Track{
+      on(0, 0, 60, 1), on(2, 0, 60, 3), on(2, 0, 60, 2), off(6, 0, 60, 11),
+      off(0, 0, 60, 33), off(0, 0, 60, 22), END(0)})
     -- The second one comes to start first.
     expect_mapped(Track{
       on(0, 0, 60, 1), on(5, 0, 60, 2), off(5, 0, 60, 11), off(0, 0, 60, 22),
@@ -275,12 +305,56 @@ describe('Changing notes', function()
       off(1, 0, 60, 0), END(0)})
   end)
 
+  it('should not move notes that are in order', function()
+    -- A note without length ends after the program change.
+    expect_mapped(Track{
+      on(3, 0, 60, 1), program(0, 0, 5), off(0, 0, 60, 7), text(0, 'a'),
+      on(3, 0, 60, 2), off(1, 0, 60, 8), END(0)}, function(note)
+      if note.velocity == 2 then note.start, note.duration = 3, 0 end
+    end, Track{
+      on(3, 0, 60, 1), program(0, 0, 5), off(0, 0, 60, 7), text(0, 'a'),
+      on(0, 0, 60, 2), off(0, 0, 60, 8), END(4)})
+    -- The pedal holds the second note.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), off(3, 0, 60, 7), on(2, 0, 60, 2),
+      control(0, 0, 64, 127), off(0, 0, 60, 8), END(9)}, function(note)
+      if note.velocity == 1 then note.duration = 5 end
+    end, Track{
+      on(0, 0, 60, 1), off(5, 0, 60, 7), on(0, 0, 60, 2),
+      control(0, 0, 64, 127), off(0, 0, 60, 8), END(9)})
+    -- Here it holds the first one.
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(5, 0, 60, 2), control(0, 0, 64, 127),
+      off(0, 0, 60, 7), off(4, 0, 60, 8), on(1, 0, 60, 3), off(5, 0, 60, 9),
+      END(0)}, function(note)
+      if note.velocity == 3 then note.start, note.duration = 5, 10 end
+    end, Track{
+      on(0, 0, 60, 1), on(5, 0, 60, 2), control(0, 0, 64, 127),
+      off(0, 0, 60, 7), on(0, 0, 60, 3), off(4, 0, 60, 8), off(6, 0, 60, 9),
+      END(0)})
+    -- One of two notes that start did not have the number of the one that ends.
+    for _, numbers in ipairs{{60, 61}, {61, 60}} do
+      expect_mapped(Track{
+        on(0, 0, 61, 1), on(5, 0, numbers[1], 2), on(0, 0, numbers[2], 3),
+        off(0, 0, 61, 7), off(1, 0, numbers[1], 8), off(1, 0, numbers[2], 9),
+        END(0)}, function(note) note.note_number = 60 end, Track{
+        on(0, 0, 60, 1), off(5, 0, 60, 7), on(0, 0, 60, 2), on(0, 0, 60, 3),
+        off(1, 0, 60, 8), off(1, 0, 60, 9), END(0)})
+    end
+  end)
+
   it('should put notes that are moved together in their order', function()
     expect_mapped(Track{
       on(0, 0, 60, 1), on(1, 0, 62, 2), off(4, 0, 60, 0), off(0, 0, 62, 0),
       END(0)}, function(note) note.start, note.duration = 3, 2 end, Track{
       on(3, 0, 60, 1), on(0, 0, 62, 2), off(2, 0, 60, 0), off(0, 0, 62, 0),
       END(0)})
+    expect_mapped(Track{
+      on(0, 0, 60, 1), on(0, 0, 62, 2), on(0, 0, 60, 3), off(5, 0, 60, 0),
+      off(0, 0, 62, 0), off(0, 0, 60, 0), END(0)},
+      function(note) note.start = 1 end, Track{
+      on(1, 0, 60, 1), on(0, 0, 62, 2), on(0, 0, 60, 3), off(5, 0, 60, 0),
+      off(0, 0, 62, 0), off(0, 0, 60, 0), END(0)})
   end)
 
   it('should keep the place of ends if only the start moves', function()
@@ -443,7 +517,7 @@ describe('Changing notes', function()
 
   it('should apply to the tracks of a file', function()
     local function file(velocity)
-      return MidiFile{format = 1, ticks = 96, tracks = {
+      return MidiFile{format = 2, ticks = 97, tracks = {
         Track{on(0, 0, 60, velocity), off(5, 0, 60, 0), END(0)}, Track{END(0)},
         Track{on(0, 0, 60, velocity * 3), off(5, 0, 60, 0), END(0)}}}
     end
