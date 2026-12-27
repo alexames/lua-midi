@@ -400,7 +400,8 @@ describe('Slicing', function()
     check(part,
       cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 38, 0),
       cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 38, 0),
-      cc(0, 99, 1), cc(0, 98, 2), cc(5, 38, 4))
+      cc(0, 101, 127), cc(0, 100, 127), cc(0, 99, 1), cc(0, 98, 2),
+      cc(5, 38, 4))
     local changes = midi.parameter_changes(part)
     expect(changes[#changes].value).to.be_equal_to(388)
     -- Deselected at the end
@@ -408,6 +409,111 @@ describe('Slicing', function()
     table.insert(track.events, EndOfTrack(10))
     check(track:slice(5), cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12),
       cc(0, 38, 0), cc(0, 101, 127), cc(0, 100, 127))
+  end)
+
+  it('should repeat the number of a parameter that is sent in parts',
+  function()
+    local track = Track{
+      cc(0, 101, 0), cc(0, 99, 1), cc(0, 98, 2), cc(10, 100, 5), cc(0, 6, 3)}
+    local part = track:slice(5)
+    check(part, cc(0, 101, 0), cc(0, 99, 1), cc(0, 98, 2), cc(5, 100, 5),
+      cc(0, 6, 3))
+    expect(midi.parameter_changes(part)[1].parameter).to.be_equal_to(5)
+    -- The parameters that are repeated change the numbers too.
+    track = Track{
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 99, 4),
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 9), cc(10, 98, 5), cc(0, 6, 6)}
+    part = track:slice(5)
+    check(part,
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 38, 0),
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 9), cc(0, 38, 0),
+      cc(0, 99, 4), cc(0, 98, 2), cc(0, 101, 0), cc(0, 100, 1),
+      cc(5, 98, 5), cc(0, 6, 6))
+    local changes = midi.parameter_changes(part)
+    expect(changes[#changes].parameter).to.be_equal_to(4 * 128 + 5)
+  end)
+
+  it('should not select a parameter after Reset All Controllers', function()
+    local track = Track{
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 101, 0), cc(0, 121, 0),
+      cc(10, 98, 5), cc(0, 6, 6)}
+    local part = track:slice(5)
+    check(part, cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 38, 0),
+      cc(0, 121, 0), cc(5, 98, 5), cc(0, 6, 6))
+    expect(#midi.parameter_changes(part))
+      .to.be_equal_to(#midi.parameter_changes(track))
+    -- Only the high byte of a number was sent since.
+    track = Track{
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 3), cc(0, 121, 0),
+      cc(0, 101, 0), cc(10, 6, 6)}
+    part = track:slice(5)
+    check(part, cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 3), cc(0, 38, 0),
+      cc(0, 121, 0), cc(0, 101, 0), cc(5, 6, 6))
+    expect(#midi.parameter_changes(part))
+      .to.be_equal_to(#midi.parameter_changes(track))
+  end)
+
+  it('should repeat the parameter numbers of each channel and port',
+  function()
+    local function port(number)
+      return event.PortChannelPrefixEvent(0, {number})
+    end
+    local function on(channel, delta, number, value)
+      return event.ControllerChangeEvent(delta, channel, number, value)
+    end
+    local part = Track{
+      on(1, 0, 101, 0), on(1, 0, 100, 0), on(2, 0, 101, 0), on(2, 0, 100, 1),
+      port(1), on(1, 0, 99, 3), on(1, 0, 98, 4),
+      on(1, 10, 6, 5), port(0), on(1, 0, 6, 12), on(2, 0, 6, 64)}:slice(5)
+    local changes = {}
+    for _, change in ipairs(midi.parameter_changes(part)) do
+      table.insert(changes, ('%d/%d: %s %d = %d'):format(
+        change.port, change.channel, change.is_registered and 'RPN' or 'NRPN',
+        change.parameter, change.value))
+    end
+    expect(table.concat(changes, ', ')).to.be_equal_to(
+      '1/1: NRPN 388 = 640, 0/1: RPN 0 = 1536, 0/2: RPN 1 = 8192')
+  end)
+
+  it('should not make up the high byte of a parameter', function()
+    local track = Track{
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 38, 50), cc(10, 7, 100)}
+    check(track:slice(5), cc(0, 101, 0), cc(0, 100, 0), cc(0, 38, 50),
+      cc(0, 101, 0), cc(0, 100, 0), cc(5, 7, 100))
+    -- It stays as it is when the low byte is sent again.
+    track = Track{
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(1, 38, 50),
+      cc(10, 7, 100)}
+    check(track:slice(5), cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12),
+      cc(0, 38, 50), cc(0, 101, 0), cc(0, 100, 0), cc(6, 7, 100))
+    -- A step can need it.
+    track = Track{
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 38, 127), cc(0, 96, 0),
+      cc(10, 7, 100)}
+    check(track:slice(5), cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 1),
+      cc(0, 38, 0), cc(0, 101, 0), cc(0, 100, 0), cc(5, 7, 100))
+  end)
+
+  it('should repeat a high byte of 0 where it was sent', function()
+    local function on_1(number, value)
+      return event.ControllerChangeEvent(0, 1, number, value)
+    end
+    check(Track{
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 0), cc(0, 38, 50),
+      cc(0, 100, 1), cc(0, 38, 127), on_1(101, 0), on_1(100, 0), on_1(38, 7),
+      cc(10, 7, 100),
+    }:slice(5),
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 0), cc(0, 38, 50),
+      cc(0, 101, 0), cc(0, 100, 1), cc(0, 38, 127),
+      on_1(101, 0), on_1(100, 0), on_1(38, 7),
+      cc(0, 101, 0), cc(0, 100, 1), on_1(101, 0), on_1(100, 0), cc(5, 7, 100))
+    -- Reset All Controllers does not change the values of parameters.
+    check(Track{
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 121, 0),
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 38, 5), cc(10, 7, 100),
+    }:slice(5),
+      cc(0, 121, 0), cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 38, 5),
+      cc(0, 101, 0), cc(0, 100, 0), cc(5, 7, 100))
   end)
 
   it('should take settings from all tracks of a file', function()
