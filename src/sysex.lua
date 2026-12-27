@@ -1,6 +1,7 @@
 --- MIDI System Exclusive Module.
 -- Builds common system exclusive messages. Each function takes a delta time
--- in ticks (default 0) and addresses all devices.
+-- in ticks (default 0). The General MIDI and master volume messages address
+-- all devices, the GS and XG resets those with the default device number.
 --
 -- @module lua-midi.sysex
 -- @copyright 2026 Alexander Ames

@@ -70,12 +70,14 @@ local function _channel_event(status, data)
 end
 
 --- Get the bytes that send an event over a MIDI connection.
--- The status byte is always included. The delta time is not part of them.
+-- The status byte is always included, except that the data of an escape
+-- event is given as it is. The delta time is not part of the bytes.
 -- @param event TimedEvent The event
 -- @return string The bytes
 -- @raise error for a meta event, which only exists in files, or if a system
 --   exclusive message holds bytes above 127
 function encode_message(event)
+  assert(type(event) == 'table' and event.time_delta, 'Event expected')
   if midi_event.MetaEvent:__isinstance(event) then
     error('Meta events cannot be sent as messages', 2)
   end
@@ -117,8 +119,9 @@ MessageParser = class 'MessageParser' {
 
   --- Read the messages completed by some bytes.
   -- A message can be spread over several calls. Running status and real-time
-  -- messages within others are understood. Undefined messages and data
-  -- without a status are ignored. A system exclusive message that is
+  -- messages within others are understood. A System Reset ends the running
+  -- status and any incomplete message. Undefined messages and data without
+  -- a status are ignored. A system exclusive message that is
   -- interrupted by another message is not terminated.
   -- @function MessageParser:feed
   -- @param bytes string The bytes received
@@ -142,8 +145,8 @@ MessageParser = class 'MessageParser' {
   -- @return TimedEvent|nil The event it completes
   -- @local
   _advance = function(self, byte)
-    if byte >= 0xF8 then
-      -- Real-time messages can occur anywhere and change nothing.
+    if byte >= 0xF8 and byte < 0xFF then
+      -- These real-time messages can occur anywhere and change nothing.
       return _system_event(byte, {})
     elseif byte < 0x80 then
       return self:_add_data(byte)

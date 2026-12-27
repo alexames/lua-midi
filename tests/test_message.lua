@@ -78,6 +78,7 @@ describe('Messages', function()
     expect(pcall(midi.encode_message, event.TextEvent(0, 'a'))).to.be_false()
     expect(pcall(midi.encode_message, event.SetTempoEvent(0))).to.be_false()
     expect(pcall(midi.encode_message, SysEx(0, {128}))).to.be_false()
+    expect(pcall(midi.encode_message, nil)).to.be_false()
   end)
 end)
 
@@ -108,6 +109,17 @@ describe('Parsing messages', function()
       SysEx(0, {1}, false), on(0, 0, 60, 1))
     expect_events(midi.decode_messages(bytes'F0 01 F6'),
       SysEx(0, {1}, false), event.TuneRequestEvent(0))
+    expect_events(midi.decode_messages(bytes'F0 01 F0 02 F7'),
+      SysEx(0, {1}, false), SysEx(0, {2}))
+    expect_events(midi.decode_messages(bytes'F0 01 F4 02 F7'),
+      SysEx(0, {1}, false))
+  end)
+
+  it('should start over at a system reset', function()
+    expect_events(midi.decode_messages(bytes'90 3C 01 FF 3E 02'),
+      on(0, 0, 60, 1), event.SystemResetEvent(0))
+    expect_events(midi.decode_messages(bytes'F0 01 FF 02 F7'),
+      SysEx(0, {1}, false), event.SystemResetEvent(0))
   end)
 
   it('should ignore what is undefined', function()
@@ -144,6 +156,18 @@ describe('Common system exclusive messages', function()
     end
     expect(midi.sysex.gm_reset(5).time_delta).to.be_equal_to(5)
     expect(pcall(midi.sysex.master_volume, 0, 16384)).to.be_false()
+  end)
+end)
+
+describe('MPE configuration', function()
+  it('should have the right bytes', function()
+    local parts = {}
+    for i, e in ipairs(midi.rpn_events(
+        0, 0, midi.registered_parameter.mpe_configuration, 15 * 128)) do
+      parts[i] = hex(midi.encode_message(e))
+    end
+    expect(table.concat(parts, ', ')).to.be_equal_to('B0 65 00, B0 64 06, '
+      .. 'B0 06 0F, B0 26 00, B0 65 7F, B0 64 7F')
   end)
 end)
 
