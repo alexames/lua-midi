@@ -79,18 +79,23 @@ end
 
 --- Copy event data into a fresh array of bytes.
 -- @param data table|string|nil Array of bytes, or a string of them
+-- @param assert_byte function Raises an error for values that are not
+--   allowed, given one and its name (default `validation.assert_8bit`)
+-- @param name string Name of a value (default "Data byte")
 -- @return table Array of byte values, empty for nil
 -- @local
-local function _copy_bytes(data)
+local function _copy_bytes(data, assert_byte, name)
   local bytes = {}
   if data == nil then return bytes end
   if type(data) == 'string' then
     for i = 1, #data do bytes[i] = string.byte(data, i) end
-    return bytes
+    if not assert_byte then return bytes end
+    data = bytes
   end
   assert(type(data) == 'table', 'Event data must be a table or a string')
+  assert_byte = assert_byte or validation.assert_8bit
   for i = 1, #data do
-    validation.assert_8bit(data[i], 'Data byte')
+    assert_byte(data[i], name or 'Data byte')
     bytes[i] = data[i]
   end
   return bytes
@@ -609,13 +614,15 @@ SystemExclusiveEvent = class 'SystemExclusiveEvent' : extends(TimedEvent) {
   --- Create a new SystemExclusiveEvent.
   -- @function SystemExclusiveEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data table|string Data bytes (excluding 0xF0, the length and
-  --   the final 0xF7)
+  -- @param data table|string Data bytes from 0 to 127 (excluding 0xF0, the
+  --   length and the final 0xF7). Events read from a file may hold others.
   -- @param is_terminated boolean False if the message continues in a
   --   later EscapeEvent (default true)
+  -- @raise error if the data has a value above 127, which is no data byte
   __init = function(self, time_delta, data, is_terminated)
     TimedEvent.__init(self, time_delta)
-    self.data = _copy_bytes(data)
+    self.data = _copy_bytes(data, validation.assert_7bit,
+      'System exclusive data byte (0xF0 and 0xF7 are not part of the data)')
     self.is_terminated = is_terminated ~= false
   end,
 
@@ -627,7 +634,9 @@ SystemExclusiveEvent = class 'SystemExclusiveEvent' : extends(TimedEvent) {
     local data = _copy_bytes(midi_io.readBytes(file, midi_io.readVLQ(file)))
     local is_terminated = data[#data] == 0xF7
     if is_terminated then data[#data] = nil end
-    return SystemExclusiveEvent(time_delta, data, is_terminated)
+    local event = SystemExclusiveEvent(time_delta, nil, is_terminated)
+    event.data = data  -- even if invalid, so that writing does not change it
+    return event
   end,
 
   --- Write a SysEx event to file.
@@ -654,8 +663,9 @@ SystemExclusiveEvent = class 'SystemExclusiveEvent' : extends(TimedEvent) {
   end,
 
   clone = function(self)
-    return SystemExclusiveEvent(
-      self.time_delta, self.data, self.is_terminated)
+    local copy = SystemExclusiveEvent(self.time_delta, nil, self.is_terminated)
+    copy.data = _copy_bytes(self.data)
+    return copy
   end,
 
   __tostring = function(self)
