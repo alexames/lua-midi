@@ -358,6 +358,14 @@ describe('Changing notes', function()
       on(0, 0, 60, 1), on(5, 0, 60, 2), control(0, 0, 64, 127),
       off(0, 0, 60, 7), on(0, 0, 60, 3), off(4, 0, 60, 8), off(6, 0, 60, 9),
       END(0)})
+    -- It still does so when the second one loses its length.
+    expect_mapped(Track{
+      on(5, 0, 60, 1), control(0, 0, 64, 127), off(0, 0, 60, 7),
+      on(0, 0, 60, 2), off(5, 0, 60, 8), END(0)}, function(note)
+      if note.velocity == 2 then note.duration = 0 end
+    end, Track{
+      on(5, 0, 60, 1), control(0, 0, 64, 127), off(0, 0, 60, 7),
+      on(0, 0, 60, 2), off(0, 0, 60, 8), END(5)})
     -- One of two notes that start did not have the number of the one that ends.
     for _, numbers in ipairs{{60, 61}, {61, 60}} do
       expect_mapped(Track{
