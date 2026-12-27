@@ -242,6 +242,14 @@ describe('Scaling the ticks of overlapping notes of one pitch', function()
         text(0, 'five'), off(0, 0, 60, 5), off(0, 0, 60, 6), on(0, 0, 60, 4),
         text(0, 'all'), off(10, 0, 60, 7), off(0, 0, 60, 8), END(0)})
       .to.be_true()
+    -- The second note moves in between, so its text needs another prefix.
+    expect(Track{
+      on(5, 0, 60, 1), on(92, 0, 60, 2), prefix(1, 5), text(2, 'five'),
+      off(5, 0, 60, 0), text(5, 'all'), off(90, 0, 60, 0)}:quantize(100)
+      == Track{
+        on(0, 0, 60, 1), prefix(98, 5), on(2, 0, 60, 2), prefix(0, 5),
+        text(0, 'five'), off(0, 0, 60, 0), text(10, 'all'), off(93, 0, 60, 0),
+        END(0)}).to.be_true()
   end)
 
   it('should only move the ends of notes that come to meet', function()

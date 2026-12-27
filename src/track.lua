@@ -342,10 +342,11 @@ end
 local function _ends_first(entries, note_pairs)
   -- Number the groups of entries at one tick. A MIDI Channel Prefix event
   -- starts a new one, as it would apply to other text if note offs, which
-  -- end its effect, were moved past it.
+  -- end its effect, were moved past it. So does an entry with a recorded
+  -- prefix, which may need such an event.
   local group, tick = 0, nil
   for i, entry in ipairs(entries) do
-    if entry.tick ~= tick
+    if entry.tick ~= tick or entry.prefix
         or entry.event.class == midi_event.PrefixAssignmentEvent then
       group, tick = group + 1, entry.tick
     end
@@ -928,7 +929,8 @@ Track = class 'Track' {
   -- the next note of the same pitch, and left out where that note starts at
   -- the same tick. A note that overlaps the next one of the same pitch ends
   -- no later than that one does, as a note off cannot tell which of them it
-  -- ends. If that one now starts when it ends, it ends first.
+  -- ends. If that one now starts when it ends, it ends first, unless a MIDI
+  -- Channel Prefix event is between them.
   --
   -- Other events stay in place, but a note off that ends no note of the track
   -- stays between the same notes of its pitch. MIDI Port and Channel Prefix
@@ -1013,7 +1015,8 @@ Track = class 'Track' {
   -- Absolute ticks are rounded, so errors do not add up, but a note shorter
   -- than a new tick can get a length of 0. Events keep their order, except
   -- that a note that overlapped a later one of its pitch ends first if that
-  -- one now starts when it ends, and so do those that end before it.
+  -- one now starts when it ends, and so do those that end before it, unless a
+  -- MIDI Channel Prefix event is between them.
   -- @function Track:scale_ticks
   -- @param factor number Positive factor
   -- @return Track A new track
