@@ -215,10 +215,16 @@ describe('More tracks than the header declares', function()
     end
     for length = 0, 17 do
       expect(count(length, 'ab', chunk(body))).to.be_equal_to(1)
+      expect(count(length, 'ab', chunk(body), '\0\0')).to.be_equal_to(1)
       expect(count(length, 'ab', chunk(body), chunk(body), chunk(body)))
         .to.be_equal_to(3)
     end
     expect(count(2, 'a', chunk(body))).to.be_equal_to(1)
+    expect(count(1, '', chunk(body))).to.be_equal_to(1)
+    expect(count(1, 'a\1', chunk(body, 900))).to.be_equal_to(1)
+    -- What looks like the start of a track, but is not
+    expect(count(4, 'MTrk\0', chunk(body))).to.be_equal_to(1)
+    expect(count(9, 'MTrk\0\0\0\0', chunk(body))).to.be_equal_to(1)
     -- Whole tracks within a chunk are part of its data.
     for length = 18, 33 do
       expect(count(length, 'ab', chunk(body), chunk(body), chunk(body)))
@@ -235,11 +241,15 @@ describe('More tracks than the header declares', function()
       expect(#expect_tracks(file(1, chunk(body), other, rest), whole))
         .to.be_equal_to(0)
     end
-    -- This one would end after the chunk, but nothing follows it there.
-    other = 'XFKM' .. uint32(8) .. 'MTrk' .. uint32(9) .. '\r'
-    expect(#expect_tracks(file(1, chunk(body), other), whole))
-      .to.be_equal_to(0)
-    other = 'XFKM' .. uint32(8 + #body) .. chunk(body)
+    expect(#expect_tracks(
+      file(1, chunk(body), 'XFIH\0\0\0\0', other), whole)).to.be_equal_to(0)
+    -- These would end after the chunk, but not with an End of Track event.
+    for _, rest in ipairs{
+      uint32(8) .. 'MTrk' .. uint32(9) .. '\r', uint32(6) .. 'MTrk\0\0\0\0',
+    } do
+      expect(#expect_tracks(file(1, chunk(body), 'XFKM' .. rest), whole))
+        .to.be_equal_to(0)
+    end
     -- Also if the track ends at an unreadable event
     expect(#expect_tracks(file(1, chunk('\0\60\1' .. body), other), Track{}))
       .to.be_equal_to(1)

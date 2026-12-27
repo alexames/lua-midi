@@ -477,7 +477,8 @@ end
 
 --- Find the track after a chunk whose length is wrong.
 -- If it is too long, that is a track that starts within the chunk and ends
--- after it. Other tracks within the chunk are part of its data.
+-- after it, with an End of Track event. Other tracks within the chunk are
+-- part of its data.
 -- @param data string Everything after the header chunk
 -- @param start number The position of the data of the chunk
 -- @param finish number The position after the chunk according to its length
@@ -487,8 +488,11 @@ local function _find_track_after(data, start, finish)
   local track = _find_track(data, start)
   while track and track < finish do
     local track_end = track + 8 + _uint32_at(data, track + 4)
-    if track_end > finish and _is_chunk(data, track_end) then break end
-    track = _find_track(data, track + 8)
+    if track_end > finish
+        and string.sub(data, track_end - 3, track_end - 1) == '\255\47\0' then
+      break
+    end
+    track = _find_track(data, track + 4)
   end
   return track
 end
