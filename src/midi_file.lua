@@ -752,7 +752,6 @@ MidiFile = class 'MidiFile' {
   to_ticks_per_quarter = function(self)
     if not self:is_smpte() then return self:clone() end
     local frame_rate, ticks_per_frame = self:get_smpte_timing()
-    _assert_smpte_division(frame_rate, ticks_per_frame)
     local tempo = 1000000
     if frame_rate == 29.97 then
       -- The nominal name of 30000/1001 frames per second
@@ -768,7 +767,11 @@ MidiFile = class 'MidiFile' {
         has_tempo = not self:is_format_2()
       end
       for tick, event in track:absolute_events() do
-        if event.class ~= midi_event.SetTempoEvent then
+        -- A plain meta event of that type would become one when written.
+        local is_tempo = event.class == midi_event.SetTempoEvent
+          or event.class == midi_event.MetaEvent
+            and event.meta_command == midi_event.SetTempoEvent.meta_command
+        if not is_tempo then
           table.insert(entries, {tick = tick, event = event})
         end
       end

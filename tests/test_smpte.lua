@@ -318,9 +318,10 @@ describe('Conversion to ticks per quarter note', function()
   local function notes()
     return midi.Track{
       event.PrefixAssignmentEvent(0, 1), event.SequenceNameEvent(0, 'Notes'),
-      event.TimeSignatureEvent(0),
+      event.TimeSignatureEvent(0), event.MetaEvent(0, {1}, 0x60),
       event.NoteBeginEvent(3, 0, 60, 100), event.SetTempoEvent(7, 250000),
-      event.NoteEndEvent(1000, 0, 60, 0), event.SetTempoEvent(5, 250000)}
+      event.NoteEndEvent(1000, 0, 60, 0), event.MetaEvent(2, {0}, 0x51),
+      event.EndOfTrackEvent(3)}
   end
 
   it('should keep the ticks and times of all events', function()
@@ -339,7 +340,7 @@ describe('Conversion to ticks per quarter note', function()
         local track = midi.Track{
           event.PrefixAssignmentEvent(0, 1),
           event.SequenceNameEvent(0, 'Notes'), event.TimeSignatureEvent(0),
-          event.NoteBeginEvent(3, 0, 60, 100),
+          event.MetaEvent(0, {1}, 0x60), event.NoteBeginEvent(3, 0, 60, 100),
           event.NoteEndEvent(1007, 0, 60, 0), event.EndOfTrackEvent(5)}
         expect(result.tracks[2] == track).to.be_true()
         track.events:insert(1, event.SetTempoEvent(0, expected[2]))
@@ -353,6 +354,31 @@ describe('Conversion to ticks per quarter note', function()
         end
         expect(MidiFile.from_bytes(result:__tobytes()) == result).to.be_true()
       end
+    end
+  end)
+
+  it('should keep events after an End of Track event', function()
+    local track = midi.Track{
+      event.EndOfTrackEvent(5), event.MarkerEvent(0, 'after')}
+    for _, last in ipairs{event.SetTempoEvent(5), event.EndOfTrackEvent(5)} do
+      track.events:insert(last)
+      local result = smpte_file(0, 25, 40, {track}):to_ticks_per_quarter()
+      expect(result.tracks[1] == midi.Track{
+        event.SetTempoEvent(0, 1000000), event.MarkerEvent(5, 'after'),
+        event.EndOfTrackEvent(5)}).to.be_true()
+      table.remove(track.events)
+    end
+  end)
+
+  it('should not share events with the original', function()
+    for _, file in ipairs{
+      smpte_file(1, 25, 40, {notes()}), MidiFile{tracks = {notes()}},
+    } do
+      local copy = file:clone()
+      for _, changed in ipairs(file:to_ticks_per_quarter().tracks[1].events) do
+        changed.time_delta = 9
+      end
+      expect(file == copy).to.be_true()
     end
   end)
 
@@ -378,9 +404,16 @@ describe('Conversion to ticks per quarter note', function()
   end)
 
   it('should reject assigned fields that are invalid', function()
-    local file = smpte_file(1, 25, 40, {})
-    file.ticks.frame_rate = 60
-    expect(pcall(file.to_ticks_per_quarter, file)).to.be_false()
+    for field, message in pairs{
+      frame_rate = 'Invalid SMPTE frame rate: 0',
+      ticks_per_frame = 'Ticks per frame must be at least 1',
+    } do
+      local file = smpte_file(1, 25, 40, {})
+      file.ticks[field] = 0
+      local ok, problem = pcall(file.to_ticks_per_quarter, file)
+      expect(ok).to.be_false()
+      expect(problem:find(message, 1, true) ~= nil).to.be_true()
+    end
   end)
 
   it('should allow for a change of resolution', function()
