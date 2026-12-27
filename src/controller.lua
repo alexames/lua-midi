@@ -242,7 +242,8 @@ end
 -- value sent at the same tick, high one first, make one change; otherwise
 -- each makes its own. A high half on its own sets the low half to 0. Data
 -- increment and decrement step the value by 1, and are left out if the
--- track has not set the parameter before.
+-- track has not set the parameter before. A message that resets most devices
+-- (see `sysex.is_reset`) undoes what came before it.
 -- @param track Track The track to read
 -- @return List Tables by tick, with the fields `tick`, `port` (0 unless
 --   the track has MIDI Port events), `channel`, `is_registered` (false for
@@ -276,6 +277,8 @@ function parameter_changes(track)
           pending[address] = number == 6 and entry or nil
         end
       end
+    elseif not current.channel and playback_state.resets_most(current) then
+      state:forget(port)
     end
   end
   return changes

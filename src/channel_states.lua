@@ -21,7 +21,6 @@
 local llx = require 'llx'
 local midi_event = require 'lua-midi.event'
 local playback_state = require 'lua-midi.playback_state'
-local sysex = require 'lua-midi.sysex'
 local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
@@ -128,7 +127,7 @@ ChannelStates = class 'ChannelStates' {
   -- Reset All Controllers sets modulation and the pedals (controllers 1 and
   -- 64 to 67) and the pressure to 0, expression (11) to 127, and the pitch
   -- bend to its center, and deselects parameters. Some devices reset other
-  -- controllers too. After a message that resets the device (see
+  -- controllers too. After a message that resets most devices (see
   -- `sysex.is_reset`), nothing is known about the channels of the port.
   -- @function ChannelStates:advance
   -- @param event TimedEvent Any event; one that sets nothing changes no state
@@ -137,7 +136,7 @@ ChannelStates = class 'ChannelStates' {
     port = port or 0
     if event.channel then
       self:_advance_channel(event, port)
-    elseif sysex.is_reset(event) then
+    elseif playback_state.resets_most(event) then
       self:_forget(port)
     end
   end,

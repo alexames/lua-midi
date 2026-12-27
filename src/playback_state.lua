@@ -38,6 +38,17 @@ function controller_number(event)
   return type(number) == 'table' and llx.tointeger(number) or number
 end
 
+-- Device numbers that most devices respond to: all, and the default one
+local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
+
+--- Whether an event is a message that resets most devices.
+-- One for another device number only resets a device that was given it.
+-- @return boolean True if it is such a message; see `sysex.is_reset`
+function resets_most(event)
+  return sysex.is_reset(event)
+    and (not event.data or IS_COMMON_NUMBER[event.data[2]] ~= nil)
+end
+
 --- Follow the parameter that data entry applies to on every channel.
 -- @return table State with a method `advance(event, port)`, which returns
 --   {is_registered=, parameter=, value=, has_high=} if the event sets a
@@ -150,21 +161,30 @@ local CONTROLLERS = {
 }
 
 --- Find the events that restore the settings in effect at a tick.
--- @param entries table Array of {tick=, event=, port=, track=} in order
+-- @param entries table Array of {tick=, event=, port=, track=} in order. The
+--   port is nil for meta events, which are not sent.
 -- @param start number Tick; settings made at this tick are not included
 -- @return table Array of {event=, port=, prefix=, track=} in the order to
 --   send them. `track` is the track to send them in: for a channel, the
 --   first one that uses it, since the order of its settings matters and
 --   events at one tick are played in the order of the tracks.
 function events_in_effect(entries, start)
+  -- By the MIDI port of the channel they are for, or 'file' for those of
+  -- meta events, and then by what is set
   local settings = {}
   local banks = {}
   local parameters = new_parameter_state()
   local parameter_entries = {}  -- by address, the last entry for parameters
   local channel_tracks = {}  -- by address, the first track using it
 
+  local function get_settings(entry)
+    local owner = entry.port or 'file'
+    settings[owner] = settings[owner] or {}
+    return settings[owner]
+  end
+
   local function set(key, entry, order, events)
-    settings[key] = {entry = entry, order = order, events = events}
+    get_settings(entry)[key] = {entry = entry, order = order, events = events}
   end
 
   local function controller_event(entry, number, value)
@@ -191,8 +211,8 @@ function events_in_effect(entries, start)
       if low then table.insert(events, low.event) end
       table.insert(events, event)
       set('program' .. suffix, entry, order, events)
-      settings['controller 0' .. suffix] = nil
-      settings['controller 32' .. suffix] = nil
+      get_settings(entry)['controller 0' .. suffix] = nil
+      get_settings(entry)['controller 32' .. suffix] = nil
     elseif CHANNEL[event.class] then
       set(CHANNEL[event.class] .. suffix, entry, order, {event})
     elseif number then
@@ -232,10 +252,7 @@ function events_in_effect(entries, start)
 
   --- Forget the settings of the channels of a port, as a reset undoes them.
   local function forget(port)
-    for key, setting in pairs(settings) do
-      local entry = setting.entry
-      if entry.event.channel and entry.port == port then settings[key] = nil end
-    end
+    settings[port] = nil
     for address = port * 16, port * 16 + 15 do banks[address] = nil end
     parameters:forget(port)
   end
@@ -253,17 +270,17 @@ function events_in_effect(entries, start)
       -- With a channel prefix it names the instrument of that channel only.
       key = NAMES[class] .. '/' .. entry.track .. '/' .. (entry.prefix or '')
     end
-    if not entry.event.channel and sysex.is_reset(entry.event) then
+    if not entry.event.channel and resets_most(entry.event) then
       -- One at the start may come before the settings are sent again.
       forget(entry.port)
     elseif entry.tick == start then
-      if key then settings[key] = nil end  -- replaced right away
+      if key then get_settings(entry)[key] = nil end  -- replaced right away
     elseif SHARED[class] then
       set(key, entry, order, {entry.event})
     elseif NAMES[class] then
       -- A track is called by the first of its names at a tick, which others
       -- only add to. A later one is that of the next song in a joined file.
-      local before = settings[key]
+      local before = get_settings(entry)[key]
       if class ~= midi_event.SequenceNameEvent
           or not before or before.entry.tick < entry.tick then
         -- Names go first, so that the settings of channels end the prefix.
@@ -293,7 +310,9 @@ function events_in_effect(entries, start)
   end
 
   local ordered = {}
-  for _, setting in pairs(settings) do table.insert(ordered, setting) end
+  for _, group in pairs(settings) do
+    for _, setting in pairs(group) do table.insert(ordered, setting) end
+  end
   table.sort(ordered, function(a, b) return a.order < b.order end)
   local result = {}
   for _, setting in ipairs(ordered) do

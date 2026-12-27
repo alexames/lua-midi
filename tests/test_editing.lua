@@ -580,6 +580,39 @@ describe('Slicing', function()
     end
   end)
 
+  it('should keep settings if a reset is not for most devices', function()
+    local gs, volume = midi.sysex.gs_reset().data, cc(0, 7, 5)
+    for number, is_common in pairs{
+      [0x00] = false, [0x0F] = false, [0x10] = true, [0x11] = false,
+      [0x7F] = true,
+    } do
+      local data = {}
+      for i, byte in ipairs(gs) do data[i] = i == 2 and number or byte end
+      local track = Track{volume, event.SystemExclusiveEvent(5, data),
+        EndOfTrack(5)}
+      if is_common then
+        check(track:slice(10))
+      else
+        check(track:slice(10), volume)
+      end
+    end
+    for _, reset in ipairs{midi.sysex.gm_reset(5), midi.sysex.gm_off(5),
+        midi.sysex.gm2_reset(5), midi.sysex.xg_reset(5),
+        event.SystemResetEvent(5)} do
+      check(Track{volume, reset, EndOfTrack(5)}:slice(10))
+    end
+    check(Track{volume, midi.sysex.master_volume(5, 1), EndOfTrack(5)}
+      :slice(10), volume)
+  end)
+
+  it('should not make up the high byte of a parameter', function()
+    -- It was not sent, but a step made one for a moment.
+    check(Track{cc(0, 101, 0), cc(0, 100, 0), cc(0, 38, 127), cc(0, 96, 0),
+        cc(0, 97, 0), EndOfTrack(5)}:slice(5),
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 38, 127), cc(0, 101, 0),
+      cc(0, 100, 0))
+  end)
+
   it('should only take resets of the same port into account', function()
     local port = event.PortChannelPrefixEvent
     local file = MidiFile{format = 1, ticks = 96, tracks = {
@@ -598,6 +631,13 @@ describe('Slicing', function()
     check(part.tracks[1], event.SystemResetEvent(0))
     check(part.tracks[2], port(0, 1), midi.sysex.gs_reset(0))
     check(part.tracks[3], port(0, 1), on(0, 0, 60, 1), off(5, 0, 60, 0))
+    -- The bank and the parameter that are selected on another port stay.
+    local selected = Track{port(0, 1), cc(0, 0, 3), cc(0, 101, 0),
+      cc(0, 100, 0), port(5, 0), event.SystemResetEvent(0), port(0, 1),
+      event.ProgramChangeEvent(0, 0, 4), cc(0, 6, 5), EndOfTrack(5)}
+    check(selected:slice(10), port(0, 1), cc(0, 0, 3),
+      event.ProgramChangeEvent(0, 0, 4), cc(0, 101, 0), cc(0, 100, 0),
+      cc(0, 6, 5), cc(0, 38, 0), cc(0, 101, 0), cc(0, 100, 0))
   end)
 
   it('should keep ports', function()

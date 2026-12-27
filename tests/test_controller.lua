@@ -116,6 +116,24 @@ describe('ControllerDecodingTests', function()
       .. '7 0 rpn 1=263')
   end)
 
+  it('should select no parameter after a reset', function()
+    local port = midi.event.PortChannelPrefixEvent
+    local select_range = {cc(0, 0, 101, 0), cc(0, 0, 100, 0), cc(0, 0, 6, 1)}
+    local change = {cc(5, 0, 6, 2)}
+    local other = midi.sysex.gs_reset()
+    other.data[2] = 0x11
+    for _, case in ipairs{
+      {'0 0 rpn 0=128', midi.sysex.gm_reset()},
+      {'0 0 rpn 0=128, 5 0 rpn 0=256', midi.sysex.master_volume(0, 0)},
+      {'0 0 rpn 0=128, 5 0 rpn 0=256', other},
+      {'0 0 rpn 0=128, 5 0 rpn 0=256', port(0, 1), midi.sysex.gm_reset(),
+        port(0, 0)},
+    } do
+      expect(parameters(track_of(select_range, {case[2], case[3], case[4]},
+        change))).to.be_equal_to(case[1])
+    end
+  end)
+
   it('should keep the range when stepping', function()
     expect(parameters(track_of(
         {cc(0, 0, 101, 0), cc(0, 0, 100, 0), cc(0, 0, 6, 0),
