@@ -137,6 +137,8 @@ registered_parameter = llx.enum 'registered_parameter' {
   [3] = 'tuning_program_change',
   [4] = 'tuning_bank_select',
   [5] = 'modulation_depth_range',
+  -- The high half of the value is the number of channels of the MPE zone.
+  [6] = 'mpe_configuration',
 }
 
 --- Reduce an enum member to its number.

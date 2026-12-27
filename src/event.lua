@@ -1191,12 +1191,17 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
   -- Parses raw data bytes into the canonical `tempo` field.
   -- @function SetTempoEvent:__init
   -- @param time_delta number Delta time in ticks
-  -- @param data number|table Tempo in microseconds per quarter note, or
-  --   raw data bytes (3 bytes; default 120 BPM)
+  -- @param data number|table Tempo in microseconds per quarter note, a
+  --   table with bpm, the tempo in beats per minute (see `set_bpm`), or raw
+  --   data bytes (3 bytes; default 120 BPM)
   __init = function(self, time_delta, data)
     if type(data) == 'number' then
       TimedEvent.__init(self, time_delta)
       self:set_tempo(data)
+      return
+    elseif type(data) == 'table' and data.bpm then
+      TimedEvent.__init(self, time_delta)
+      self:set_bpm(data.bpm)
       return
     end
     self.MetaEvent.__init(self, time_delta, data)

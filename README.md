@@ -23,7 +23,7 @@ print(song:get_format_name())
 -- Create events
 local note_on = midi.event.NoteBeginEvent(0, 0, 60, 100)
 local violin = midi.event.ProgramChangeEvent(0, 0, midi.instrument.violin)
-local tempo = midi.event.SetTempoEvent(0, 500000)
+local tempo = midi.event.SetTempoEvent(0, 500000)  -- or {bpm = 120}
 local waltz = midi.event.TimeSignatureEvent(0, {numerator = 3, denominator = 4})
 local title = midi.event.SequenceNameEvent(0, 'My Song')
 
@@ -65,6 +65,14 @@ local part = song:slice(1920, 3840)
 for _, change in ipairs(midi.parameter_changes(song.tracks[1])) do
   print(change.tick, change.channel, change.parameter, change.value)
 end
+
+-- Convert to and from the bytes sent over a live MIDI connection
+local message = midi.encode_message(note_on)
+local parser = midi.MessageParser()
+for _, received in ipairs(parser:feed(message)) do print(received) end
+
+-- Reset a General MIDI device
+local reset = midi.sysex.gm_reset()
 
 -- Read damaged files, keeping what is readable
 local damaged = midi.MidiFile.read('damaged.mid', {lenient = true})
