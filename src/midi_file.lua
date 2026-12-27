@@ -694,7 +694,8 @@ end
 --- List the events a file needs at its start when it follows another.
 -- @param file MidiFile The file
 -- @param previous MidiFile The file before it
--- @return table Array of tempo, time and key signature events
+-- @return table Array of events for the first track: tempo, time and key
+--   signature, and an empty name if that of the file before would apply
 -- @local
 local function _settings_after(file, previous)
   local is_set = {}
@@ -720,6 +721,14 @@ local function _settings_after(file, previous)
         table.insert(settings, value)
       end
     end
+  end
+
+  -- A name stays until the next one too.
+  local first = file.tracks[1] or midi_track.Track()
+  local first_before = previous.tracks[1] or midi_track.Track()
+  local name, _, tick = first:_find_name()
+  if not (name and tick == 0) and first_before:_find_name() then
+    table.insert(settings, midi_event.SequenceNameEvent(0, ''))
   end
   return settings
 end
@@ -1281,12 +1290,18 @@ MidiFile = class 'MidiFile' {
   --- Join files so that each starts where the one before ends.
   -- The first tracks of all files make up the first track of the result, and
   -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
-  -- signature. A file has to be finished before the next one starts, and
-  -- simultaneous events are played in the order of the tracks. So if, for
-  -- example, a file starts with a note that just ended in a later track, its
-  -- tracks are moved down, which can add a track for each file. Its title,
-  -- the name of its first track, is still in the first track of the result.
-  -- Tempo and signatures at the end of a file go there too.
+  -- signature, and its title, which is the name of its first track. A file
+  -- with no title at its start is given an empty one if the file before it
+  -- has a title.
+  --
+  -- A file has to be finished before the next one starts, and simultaneous
+  -- events are played in the order of the tracks. So if, for example, a file
+  -- starts with a note that just ended in a later track, the track of that
+  -- note is moved down with all that follow, which can add a track for each
+  -- file. If this is the first track of the file, its names are also kept in
+  -- the first track of the result, and if it has no channel events, all of
+  -- its text without a MIDI Channel Prefix stays there. Tempo and signatures
+  -- at the end of a file go there too.
   --
   -- The result has the time division of the first file, to which the ticks of
   -- the others are rounded, and format 0 if all of the files do, otherwise

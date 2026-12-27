@@ -245,6 +245,27 @@ describe('Joining files', function()
     expect(#a:loop(5).tracks).to.be_equal_to(2)
   end)
 
+  it('should move each track only as far as needed', function()
+    local function part(channel, number)
+      return Track{on(0, channel, number, 1), off(100, channel, number, 0)}
+    end
+    -- What comes later in a track does not matter.
+    local first = Track{on(0, 0, 61, 1), off(50, 0, 61, 0), on(0, 1, 60, 1),
+      off(50, 1, 60, 0)}
+    local tracks = MidiFile.concatenate{
+      file(1, 100, part(0, 60), Track{}, part(1, 60)),
+      file(1, 100, first, part(1, 60), part(2, 60)),
+    }.tracks
+    expect(#tracks).to.be_equal_to(4)
+    for i, numbers in ipairs{'60 61 60', '', '60 60', '60'} do
+      local found = {}
+      for k, note in ipairs(tracks[i]:get_notes()) do
+        found[k] = note.note_number
+      end
+      expect(table.concat(found, ' ')).to.be_equal_to(numbers)
+    end
+  end)
+
   it('should only move tracks down if needed', function()
     local a = file(1, 100, Track{tempo(0, 1), on(0, 0, 60, 1),
       off(100, 0, 60, 0)}, Track{on(0, 0, 64, 1), off(100, 0, 64, 0)},
@@ -267,8 +288,8 @@ describe('Joining files', function()
     end
     -- One that is only information stays where it is.
     local function song(title)
-      return file(1, 100, Track{name(0, title), text(50, 'a'), END(50)},
-        Track{part('Piano', 60)}, Track{part('Bass', 60)})
+      return file(1, 100, Track{name(0, title), port(0, 1), text(50, 'a'),
+        END(50)}, Track{part('Piano', 60)}, Track{part('Bass', 60)})
     end
     local tracks = MidiFile.concatenate{song('One'), song('Two')}.tracks
     expect(#tracks).to.be_equal_to(4)
@@ -281,17 +302,81 @@ describe('Joining files', function()
 
     -- One with notes moves with them, and leaves its names there.
     local function duet(title)
-      return file(1, 100, Track{name(0, title), on(0, 0, 60, 1),
-          name(50, title .. ' 2'), off(50, 0, 60, 0)}, Track{part('Bass', 60)})
+      return file(1, 100, Track{name(0, title), tempo(0, 400000),
+          on(0, 0, 60, 1), text(20, 'a'), name(30, title .. ' 2'),
+          off(50, 0, 60, 0)}, Track{part('Bass', 60)})
     end
     tracks = MidiFile.concatenate{duet('One'), duet('Two')}.tracks
     expect(#tracks).to.be_equal_to(3)
-    expect_track(tracks[1], Track{name(0, 'One'), on(0, 0, 60, 1),
-      name(50, 'One 2'), off(50, 0, 60, 0), event.TimeSignatureEvent(0),
-      name(0, 'Two'), name(50, 'Two 2'), END(50)})
+    expect_track(tracks[1], Track{name(0, 'One'), tempo(0, 400000),
+      on(0, 0, 60, 1), text(20, 'a'), name(30, 'One 2'), off(50, 0, 60, 0),
+      event.TimeSignatureEvent(0), name(0, 'Two'), tempo(0, 400000),
+      name(50, 'Two 2'), END(50)})
     expect_track(tracks[2], Track{name(0, 'Bass'), on(0, 0, 60, 1),
-      off(100, 0, 60, 0), name(0, 'Two'), on(0, 0, 60, 1),
-      name(50, 'Two 2'), off(50, 0, 60, 0), END(0)})
+      off(100, 0, 60, 0), name(0, 'Two'), on(0, 0, 60, 1), text(20, 'a'),
+      name(30, 'Two 2'), off(50, 0, 60, 0), END(0)})
+
+    -- One without notes leaves what is about the whole file.
+    local volume = event.ControllerChangeEvent(100, 0, 7, 0)
+    local reset = event.SystemExclusiveEvent(0, {1})
+    tracks = MidiFile.concatenate{
+      file(1, 100, Track{END(100)}, Track{}, Track{volume}),
+      file(1, 100, Track{name(0, 'Two'), text(0, 'a'), reset, prefix(0, 3),
+        text(0, 'b')}, Track{part('Bass', 60)}),
+    }.tracks
+    expect(#tracks).to.be_equal_to(4)
+    expect_track(tracks[1], Track{event.TimeSignatureEvent(100),
+      name(0, 'Two'), text(0, 'a'), END(100)})
+    expect_track(tracks[3], Track{volume, reset, prefix(0, 3), text(0, 'b'),
+      END(100)})
+    expect_track(tracks[4], Track{name(100, 'Bass'), on(0, 0, 60, 1),
+      off(100, 0, 60, 0), END(0)})
+  end)
+
+  it('should not add more names each time a file is joined', function()
+    local function song(title)
+      return file(1, 100,
+        Track{name(0, title), on(0, 0, 60, 1), off(100, 0, 60, 0)},
+        Track{on(0, 0, 60, 1), off(100, 0, 60, 0)})
+    end
+    local joined = song('4')
+    for i = 3, 1, -1 do joined = MidiFile.concatenate{song(i .. ''), joined} end
+    for _, medley in ipairs{joined, MidiFile.concatenate{
+        song('1'), song('2'), song('3'), song('4')}} do
+      local names = {}
+      for i, named in ipairs(medley:get_texts(name)) do
+        names[i] = named.track .. ':' .. named.tick .. ':' .. named.text
+      end
+      expect(table.concat(names, ' ')).to.be_equal_to(
+        '1:0:1 1:100:2 2:100:2 1:200:3 3:200:3 1:300:4 4:300:4')
+    end
+  end)
+
+  it('should not give a file the title of the one before', function()
+    local notes = Track{on(0, 0, 60, 1), off(100, 0, 60, 0)}
+    local one = file(1, 100, Track{name(0, 'One'), END(100)}, notes)
+    local untitled = file(1, 100, Track{END(100)}, notes)
+    local late = file(1, 100, Track{name(10, 'Late'), END(90)}, notes)
+    local channel = file(1, 100, Track{prefix(0, 0), name(0, 'Piano'),
+      END(100)}, notes)
+    local empty = file(1, 100)
+    local function get_titles(...)
+      local titles = {}
+      for i, named in ipairs(MidiFile.concatenate{...}:get_texts(name)) do
+        titles[i] = named.tick .. ':' .. named.text
+      end
+      return table.concat(titles, ' ')
+    end
+    expect(get_titles(one, untitled, untitled, one))
+      .to.be_equal_to('0:One 100: 300:One')
+    expect(get_titles(one, late, late))
+      .to.be_equal_to('0:One 100: 110:Late 200: 210:Late')
+    expect(get_titles(one, channel, untitled))
+      .to.be_equal_to('0:One 100: 100:Piano')
+    expect(get_titles(one, empty, untitled)).to.be_equal_to('0:One 100:')
+    expect(get_titles(untitled, untitled)).to.be_equal_to('')
+    expect(get_titles(untitled, late)).to.be_equal_to('110:Late')
+    expect(get_titles(empty, one)).to.be_equal_to('0:One')
   end)
 
   it('should not repeat other names in the first track', function()
@@ -316,6 +401,19 @@ describe('Joining files', function()
     for _, e in ipairs(a:loop(2).tracks[1].events) do
       expect(e.class == prefix).to.be_false()
     end
+  end)
+
+  it('should only move settings at the end of another track', function()
+    local ending = {tempo(50, 400000), text(0, 'a'), END(0)}
+    local a = file(1, 100, Track(ending), Track(ending)):loop(2)
+    expect_track(a.tracks[1], Track{tempo(50, 400000), text(0, 'a'),
+      tempo(0, 400000), tempo(0, 500000), event.TimeSignatureEvent(0),
+      tempo(50, 400000), text(0, 'a'), END(0)})
+    expect_track(a.tracks[2], Track{text(50, 'a'), tempo(50, 400000),
+      text(0, 'a'), END(0)})
+    a = file(1, 100, Track{END(100)}, Track{tempo(50, 400000)}):loop(2)
+    expect_track(a.tracks[2], Track{tempo(50, 400000), tempo(100, 400000),
+      END(50)})
   end)
 
   it('should not be affected by settings at the end of a file', function()
