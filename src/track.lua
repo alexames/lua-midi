@@ -226,16 +226,18 @@ end
 --- Add the MIDI Port and Channel Prefix events that entries need to keep
 -- their recorded routing in a new order.
 -- @param entries table Array of entries in order
+-- @param is_ordered boolean Whether `_unprefixed_first` is done already
 -- @return table A new array of entries
 -- @local
-local function _restore_routing(entries)
+local function _restore_routing(entries, is_ordered)
+  if not is_ordered then entries = _unprefixed_first(entries) end
   local routing = _new_routing()
   local restored = {}
   local function add(tick, event)
     table.insert(restored, {tick = tick, event = event})
     routing:advance(event)
   end
-  for _, entry in ipairs(_unprefixed_first(entries)) do
+  for _, entry in ipairs(entries) do
     if entry.port and entry.port ~= (routing.port or 0) then
       add(entry.tick, midi_event.PortChannelPrefixEvent(0, {entry.port}))
     end
@@ -916,9 +918,9 @@ end
 -- no prefix, as the channel events that ended their effect are gone or come
 -- after it.
 -- @param entries table Array of entries in order, with their routing. Those
---   with `is_added` stay.
--- @return table Array of the entries that are left, in the order that
---   `_restore_routing` gives them
+--   with `is_wanted` stay.
+-- @return table Array of the entries that are left, in the order of
+--   `_unprefixed_first`
 -- @local
 local function _without_wrong_prefixes(entries)
   if not _is_any_prefixed(entries) then return entries end
@@ -929,7 +931,7 @@ local function _without_wrong_prefixes(entries)
     local event = entry.event
     if event.class == midi_event.PrefixAssignmentEvent then
       entry.is_dropped = is_wrong and event:get_channel() ~= nil
-        and not entry.is_added
+        and not entry.is_wanted
     elseif event.channel then
       is_wrong = false
     elseif _takes_prefix(event) then
@@ -1186,7 +1188,7 @@ Track = class 'Track' {
     end
     local arranged = _arrange_notes(_replace_notes(entries, note_pairs, length))
     return Track.from_absolute(_restore_routing(_without_wrong_prefixes(
-      _without_strays_in_notes(arranged, strays))))
+      _without_strays_in_notes(arranged, strays)), true))
   end,
 
   --- Merge tracks into one, keeping every event at its absolute tick.
@@ -1194,9 +1196,9 @@ Track = class 'Track' {
   -- that differ in them are interleaved. A prefix lasts until the next
   -- channel event, so text without one is put before text of the same tick
   -- that has one. It still gets the prefix of text at an earlier tick if no
-  -- channel event lies between them. So does a system exclusive event, and at
-  -- the same tick too, as what is sent keeps its order. MIDI Port and Channel
-  -- Prefix events that make no difference are left out.
+  -- channel event lies between them. So does a system exclusive event, which
+  -- also gets that of a message at the same tick if it has to stay behind it.
+  -- MIDI Port and Channel Prefix events that make no difference are left out.
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
@@ -1221,10 +1223,14 @@ Track = class 'Track' {
 
   --- Add events at a tick.
   -- They are put after those the track has at that tick, except that text
-  -- goes before text with a MIDI Channel Prefix. It still gets the prefix of
-  -- text at an earlier tick if no channel event lies between them. The events
-  -- are sent to the MIDI port in effect there unless they include a MIDI Port
-  -- event. The track gets longer if needed.
+  -- goes before text with a MIDI Channel Prefix. Text still gets the prefix
+  -- of text at an earlier tick if no channel event lies between them. The
+  -- events are sent to the MIDI port in effect there unless they include a
+  -- MIDI Port event. The track gets longer if needed.
+  --
+  -- Add a Channel Prefix event together with its text. The track loses one
+  -- that none of its text uses if it would apply to the added text. One that
+  -- no added event uses or ends applies to the text that follows in the track.
   -- @function Track:insert
   -- @param tick number Absolute tick that the delta times of the events
   --   count from
@@ -1243,7 +1249,6 @@ Track = class 'Track' {
     local routing, i = _new_routing(), 1
     local has_port = false
     for _, entry in ipairs(_record_routing(added)) do
-      entry.is_added = true
       entry.tick = entry.tick + tick
       has_port = has_port
         or entry.event.class == midi_event.PortChannelPrefixEvent
@@ -1253,9 +1258,14 @@ Track = class 'Track' {
       end
       if entry.port and not has_port then entry.port = routing.port or 0 end
     end
+    for k = #added, 1, -1 do
+      local event = added[k].event
+      if event.channel or _takes_prefix(event) then break end
+      added[k].is_wanted = true
+    end
     for _, entry in ipairs(added) do table.insert(entries, entry) end
     return Track.from_absolute(
-      _restore_routing(_without_wrong_prefixes(_sorted(entries))))
+      _restore_routing(_without_wrong_prefixes(_sorted(entries)), true))
   end,
 
   --- Keep only some of the events.
@@ -1273,9 +1283,9 @@ Track = class 'Track' {
   -- end)
   filter = function(self, predicate)
     local entries = _entries(self)
-    for _, entry in ipairs(entries) do
+    for i, entry in ipairs(entries) do
       entry.is_dropped = not _is_end(entry.event)
-        and not predicate(entry.event, entry.tick)
+        and not predicate(self.events[i], entry.tick)
     end
     local kept = {}
     for _, entry in ipairs(_record_routing(entries)) do
@@ -1283,7 +1293,7 @@ Track = class 'Track' {
     end
     table.insert(kept, {tick = self:get_length(), event = EndOfTrackEvent(0)})
     return Track.from_absolute(
-      _restore_routing(_without_wrong_prefixes(kept)))
+      _restore_routing(_without_wrong_prefixes(kept), true))
   end,
 
   --- Join tracks so that each starts where the one before ends.
@@ -1591,7 +1601,7 @@ Track = class 'Track' {
       if not entry.is_dropped then table.insert(kept, entry) end
     end
     return Track.from_absolute(_restore_routing(_without_wrong_prefixes(
-      _ends_first(_sorted(kept), note_pairs))))
+      _ends_first(_sorted(kept), note_pairs)), true))
   end,
 
   --- Multiply the ticks of every event by a factor.
@@ -1750,7 +1760,7 @@ Track = class 'Track' {
       })
       table.insert(sliced,
         Track.from_absolute(_restore_routing(_without_wrong_prefixes(
-          _sorted(part)))))
+          _sorted(part)), true)))
     end
     return sliced
   end,

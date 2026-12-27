@@ -338,9 +338,12 @@ describe('Text without a prefix', function()
     expect_track(Track.merge{
       Track{prefix(0, 3), text(0, 'a')}, Track{sysex(0, {1}), text(0, 'b')},
     }, Track{sysex(0, {1}), text(0, 'b'), prefix(0, 3), text(0, 'a'), END(0)})
+    expect_track(Track.merge{
+      Track{prefix(0, 3), text(0, 'a')}, Track{sysex(0, {1})},
+    }, Track{sysex(0, {1}), prefix(0, 3), text(0, 'a'), END(0)})
   end)
 
-  it('should stay in its track through format 0', function()
+  it('should not go to the track of a channel through format 0', function()
     local song = MidiFile{format = 1, ticks = 96, tracks = {
       Track{prefix(0, 3), sysex(0, {1}), END(0)},
       Track{port(0, 0), name(0, 'Lead'), on(0, 0, 60, 1), off(9, 0, 60, 0),
@@ -432,12 +435,38 @@ describe('Editing', function()
     track = Track{prefix(0, 4), prefix(0, 3), on(0, 0, 60, 1), text(1, 'a'),
       off(8, 0, 60, 0), END(0)}
     expect_track(track:filter(no_notes), Track{text(1, 'a'), END(8)})
-    -- One that is added itself stays.
-    track = Track{text(5, 'a'), END(0)}
+  end)
+
+  it('should keep a prefix that is added for later text', function()
+    local track = Track{text(5, 'a'), END(0)}
     expect_track(track:insert(0, prefix(0, 3)), Track{
       prefix(0, 3), text(5, 'a'), END(0)})
+    expect_track(track:insert(0, {text(0, 'b'), prefix(0, 4), prefix(1, 3)}),
+      Track{text(0, 'b'), prefix(0, 4), prefix(1, 3), text(4, 'a'), END(0)})
+    expect_track(track:insert(0, Track{prefix(0, 3), END(0)}), Track{
+      prefix(0, 3), text(5, 'a'), END(0)})
+    -- The text of the track gets the one of the added text, as nothing ends it.
     expect_track(track:insert(0, {prefix(0, 3), text(0, 'b')}), Track{
       prefix(0, 3), text(0, 'b'), text(5, 'a'), END(0)})
+    -- These are only for what is added with them.
+    expect_track(track:insert(0, {prefix(0, 3), text(9, 'b')}), Track{
+      text(5, 'a'), prefix(4, 3), text(0, 'b'), END(0)})
+    expect_track(track:insert(0, {prefix(0, 3), on(9, 3, 60, 1)}), Track{
+      text(5, 'a'), on(4, 3, 60, 1), END(0)})
+  end)
+
+  it('should call a function with the events themselves', function()
+    local plain = event.MetaEvent(7, {1}, 0x21)
+    local track = Track{plain, on(0, 0, 60, 1), event.MetaEvent(0, {3}, 0x20),
+      END(0)}
+    local events = {}
+    track:filter(function(e) table.insert(events, e) return true end)
+    expect(#events).to.be_equal_to(3)
+    for i, e in ipairs(events) do
+      expect(rawequal(e, track.events[i])).to.be_true()
+    end
+    expect_track(track:filter(function(e) return e ~= plain end), Track{
+      on(7, 0, 60, 1), prefix(0, 3), END(0)})
   end)
 
   it('should keep the prefix of other text', function()
