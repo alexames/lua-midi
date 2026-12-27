@@ -68,6 +68,13 @@ local finer = song:change_resolution(960)
 local lower = song:transpose(-30,
   {out_of_range = 'octave', key_signatures = true})
 
+-- Add, remove, join and repeat; these return new tracks and files too
+local marked = track:insert(960, midi.event.MarkerEvent(0, 'Chorus'))
+local without_bends = song:filter(function(event, tick)
+  return event.class ~= midi.event.PitchWheelChangeEvent
+end)
+local medley = midi.MidiFile.concatenate{song, edited}:loop(2)
+
 -- Cut out ticks 1920 to 3840. Notes are cut at the edges, and the tempo,
 -- programs and controllers in effect at the start are repeated there
 local part = song:slice(1920, 3840)

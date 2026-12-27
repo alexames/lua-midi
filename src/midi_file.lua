@@ -130,6 +130,39 @@ local function _read_riff(file)
   end
 end
 
+--- List the events a file needs at its start when it follows another.
+-- @param file MidiFile The file
+-- @param previous MidiFile The file before it
+-- @return table Array of tempo, time and key signature events
+-- @local
+local function _settings_after(file, previous)
+  local is_set = {}
+  for _, track in ipairs(file.tracks) do
+    for tick, event in track:absolute_events() do
+      if tick > 0 then break end
+      is_set[event.class] = true
+    end
+  end
+  local settings = {}
+  local finish = previous:get_length()
+  for _, default in ipairs{
+    midi_event.SetTempoEvent(0),
+    midi_event.TimeSignatureEvent(0),
+    midi_event.KeySignatureEvent(0),
+  } do
+    if not is_set[default.class] then
+      local value = event_map.EventMap(default, file.tracks):get(0)
+      local before = event_map.EventMap(default, previous.tracks):get(finish)
+      -- A time signature is needed even if it does not change, since it
+      -- starts a measure.
+      if value ~= before or default.class == midi_event.TimeSignatureEvent then
+        table.insert(settings, value)
+      end
+    end
+  end
+  return settings
+end
+
 --- MidiFile class for reading and writing Standard MIDI Files (SMF).
 -- @type MidiFile
 -- @field format number Format type (0, 1, or 2)
@@ -491,6 +524,84 @@ MidiFile = class 'MidiFile' {
     end
     return self:_with_tracks(self.format,
       midi_track.Track._slice_together(self.tracks, start, finish, options))
+  end,
+
+  --- Keep only some of the events of every track; see `Track:filter`.
+  -- @function MidiFile:filter
+  -- @param predicate function Called with each event, its absolute tick and
+  --   the index of its track; returns whether to keep the event
+  -- @return MidiFile A new MIDI file
+  filter = function(self, predicate)
+    local index = 0
+    return self:_map_tracks(function(track)
+      index = index + 1
+      return track:filter(function(event, tick)
+        return predicate(event, tick, index)
+      end)
+    end)
+  end,
+
+  --- Join files so that each starts where the one before ends.
+  -- The first tracks of all files make up the first track of the result, and
+  -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
+  -- signature. A file has to be finished before the next one starts, and
+  -- simultaneous events are played in the order of the tracks. So if, for
+  -- example, a file starts with a note that just ended in a later track, its
+  -- tracks are moved down, which can add a track for each file. Tempo and
+  -- signatures at the end of a file go to the first track.
+  --
+  -- The result has the time division of the first file, and format 0 if all
+  -- of the files do, otherwise format 1.
+  -- @param files table Array of MIDI files, at least one
+  -- @return MidiFile A new MIDI file
+  -- @raise error if a file has format 2, or if files with SMPTE time
+  --   division are joined with files with another time division
+  concatenate = function(files)
+    assert(#files > 0, 'At least one file is needed')
+    local format = 0
+    for _, file in ipairs(files) do
+      if file:is_format_2() then
+        error('Format 2 files cannot be joined', 2)
+      end
+      if not file:is_format_0() then format = 1 end
+    end
+
+    local first = files[1]
+    local converted = {}
+    for i, file in ipairs(files) do
+      if file.ticks ~= first.ticks then
+        if first:is_smpte() or file:is_smpte() then
+          error('Files with different SMPTE time division cannot be joined', 2)
+        end
+        file = file:change_resolution(first.ticks)
+      end
+      if format == 1 and file:is_format_0() then file = file:to_format_1() end
+      converted[i] = file
+    end
+
+    local parts = {}
+    for i, file in ipairs(converted) do
+      parts[i] = {
+        tracks = file.tracks,
+        length = file:get_length(),
+        settings = i > 1 and _settings_after(file, converted[i - 1]) or nil,
+      }
+    end
+    local tracks = midi_track.Track._join(parts)
+    return first:_with_tracks(format, tracks)
+  end,
+
+  --- Repeat the file; see `MidiFile.concatenate`.
+  -- @function MidiFile:loop
+  -- @param count number How many times to play the file, at least 1
+  -- @return MidiFile A new MIDI file
+  -- @raise error if this is a format 2 file
+  loop = function(self, count)
+    assert(type(count) == 'number' and count >= 1 and count < math.huge
+      and count % 1 == 0, 'Count must be a whole number from 1')
+    local files = {}
+    for i = 1, count do files[i] = self end
+    return MidiFile.concatenate(files)
   end,
 
   --- Internal function to read a MidiFile from an open file handle.
