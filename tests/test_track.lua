@@ -83,6 +83,16 @@ describe('TrackEventsTests', function()
     end
   end)
 
+  it('should be the elements that ipairs gives', function()
+    -- Since Lua 5.3 those include what __index gives.
+    local lazy = setmetatable({note_on}, {__index = function(_, i)
+      return i == 2 and note_off or nil
+    end})
+    local count = 0
+    for _ in ipairs(lazy) do count = count + 1 end
+    expect(#Track(lazy).events).to.be_equal_to(count)
+  end)
+
   it('should be the List that is given but a copy of a table', function()
     local list = llx.List{note_on}
     expect(rawequal(Track(list).events, list)).to.be_true()
