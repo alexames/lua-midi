@@ -16,6 +16,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local event = require 'lua-midi.event'
 local validation = require 'lua-midi.validation'
 
@@ -102,7 +103,7 @@ end
 -- @param volume number 14-bit volume (0-16383)
 -- @return SystemExclusiveEvent The message
 function master_volume(time_delta, volume)
-  validation.assert_14bit(volume, 'Master volume')
+  arguments.check(validation.validate_14bit(volume, 'Master volume'))
   return event.SystemExclusiveEvent(time_delta or 0,
     {0x7F, 0x7F, 0x04, 0x01, band(volume, 0x7F), rshift(volume, 7)})
 end

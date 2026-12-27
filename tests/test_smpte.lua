@@ -406,7 +406,7 @@ describe('Conversion to ticks per quarter note', function()
   it('should reject assigned fields that are invalid', function()
     for field, message in pairs{
       frame_rate = 'Invalid SMPTE frame rate: 0',
-      ticks_per_frame = 'Ticks per frame must be at least 1',
+      ticks_per_frame = 'Ticks per frame must be 1-255, got 0',
     } do
       local file = smpte_file(1, 25, 40, {})
       file.ticks[field] = 0

@@ -17,6 +17,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local midi_event = require 'lua-midi.event'
 local midi_io = require 'lua-midi.io'
 local validation = require 'lua-midi.validation'
@@ -77,13 +78,15 @@ end
 -- @raise error for a meta event, which only exists in files, or if a system
 --   exclusive message holds bytes above 127
 function encode_message(event)
-  assert(type(event) == 'table' and event.time_delta, 'Event expected')
+  arguments.check(
+    type(event) == 'table' and event.time_delta, 'Event expected')
   if midi_event.MetaEvent:__isinstance(event) then
     error('Meta events cannot be sent as messages', 2)
   end
   if event.class == midi_event.SystemExclusiveEvent then
     for _, byte in ipairs(event.data) do
-      validation.assert_7bit(byte, 'System exclusive data byte')
+      arguments.check(
+        validation.validate_7bit(byte, 'System exclusive data byte'))
     end
     return '\240' .. _bytes_to_string(event.data)
       .. (event.is_terminated and '\247' or '')
@@ -127,7 +130,7 @@ MessageParser = class 'MessageParser' {
   -- @param bytes string The bytes received
   -- @return List Events with a delta time of 0
   feed = function(self, bytes)
-    assert(type(bytes) == 'string', 'Bytes must be a string')
+    arguments.check(type(bytes) == 'string', 'Bytes must be a string')
     local events = llx.List{}
     for i = 1, #bytes do
       local event = self:_advance(string.byte(bytes, i))

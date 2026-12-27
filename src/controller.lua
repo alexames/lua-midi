@@ -24,6 +24,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local event = require 'lua-midi.event'
 local playback_state = require 'lua-midi.playback_state'
 local validation = require 'lua-midi.validation'
@@ -161,13 +162,22 @@ local function _controller_events(time_delta, channel, pairs_list)
   return events
 end
 
+--- Validate the number of a parameter and its value.
+-- @return boolean True if valid, false otherwise
+-- @return string|nil Error message if invalid
+-- @local
+local function _validate_parameter(parameter, value)
+  local is_valid, problem =
+    validation.validate_14bit(_number(parameter), 'Parameter number')
+  if not is_valid then return false, problem end
+  return validation.validate_14bit(value, 'Parameter value')
+end
+
 --- Build the events that set a parameter, then deselect it.
 -- @local
 local function _parameter_events(
     time_delta, channel, msb, lsb, parameter, value)
   parameter = _number(parameter)
-  validation.assert_14bit(parameter, 'Parameter number')
-  validation.assert_14bit(value, 'Parameter value')
   return _controller_events(time_delta, channel, {
     {msb, rshift(parameter, 7)},
     {lsb, band(parameter, 0x7F)},
@@ -188,6 +198,7 @@ end
 -- @param value number 14-bit value (0-16383)
 -- @return List ControllerChangeEvents to add to a track
 function rpn_events(time_delta, channel, parameter, value)
+  arguments.check(_validate_parameter(parameter, value))
   return _parameter_events(time_delta, channel,
     controller.rpn_msb, controller.rpn_lsb, parameter, value)
 end
@@ -200,6 +211,7 @@ end
 -- @param value number 14-bit value (0-16383)
 -- @return List ControllerChangeEvents to add to a track
 function nrpn_events(time_delta, channel, parameter, value)
+  arguments.check(_validate_parameter(parameter, value))
   return _parameter_events(time_delta, channel,
     controller.nrpn_msb, controller.nrpn_lsb, parameter, value)
 end
@@ -213,9 +225,9 @@ end
 -- @return List Two ControllerChangeEvents to add to a track
 function controller_14bit_events(time_delta, channel, number, value)
   number = _number(number)
-  validation.assert_controller(number)
-  assert(number < 32, 'Only controllers 0-31 have 14-bit values')
-  validation.assert_14bit(value, 'Controller value')
+  arguments.check(validation.validate_controller(number))
+  arguments.check(number < 32, 'Only controllers 0-31 have 14-bit values')
+  arguments.check(validation.validate_14bit(value, 'Controller value'))
   return _controller_events(time_delta, channel, {
     {number, rshift(value, 7)},
     {number + 32, band(value, 0x7F)},

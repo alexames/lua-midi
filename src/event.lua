@@ -38,6 +38,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local midi_io = require 'lua-midi.io'
 local validation = require 'lua-midi.validation'
 
@@ -1073,7 +1074,7 @@ TextMetaEvent = class 'TextMetaEvent' : extends(MetaEvent) {
   -- @function TextMetaEvent:set_text
   -- @param text string The text
   set_text = function(self, text)
-    assert(type(text) == 'string', 'Text must be a string')
+    arguments.check(type(text) == 'string', 'Text must be a string')
     self.data = _copy_bytes(text)
   end,
 
@@ -1290,7 +1291,7 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
   -- @function SetTempoEvent:set_tempo
   -- @param microseconds_per_quarter number Tempo value
   set_tempo = function(self, microseconds_per_quarter)
-    validation.assert_tempo(microseconds_per_quarter)
+    arguments.check(validation.validate_tempo(microseconds_per_quarter))
     self.tempo = microseconds_per_quarter
   end,
 
@@ -1309,8 +1310,11 @@ SetTempoEvent = class 'SetTempoEvent' : extends(MetaEvent) {
   -- @function SetTempoEvent:set_bpm
   -- @param bpm number Beats per minute
   set_bpm = function(self, bpm)
-    assert(type(bpm) == 'number' and bpm > 0, 'BPM must be a positive number')
-    self:set_tempo(math.floor(60000000 / bpm + 0.5))
+    arguments.check(
+      type(bpm) == 'number' and bpm > 0, 'BPM must be a positive number')
+    local tempo = math.floor(60000000 / bpm + 0.5)
+    arguments.check(validation.validate_tempo(tempo))
+    self.tempo = tempo
   end,
 
   __tostring = function(self)
@@ -1420,13 +1424,14 @@ SMPTEOffsetEvent = class 'SMPTEOffsetEvent' : extends(MetaEvent) {
       self, hours, minutes, seconds,
       frames, fractional_frames, frame_rate)
     frame_rate = frame_rate or self.frame_rate
-    validation.assert_smpte_frame_rate(frame_rate)
-    validation.assert_smpte_hours(hours)
-    validation.assert_smpte_minutes(minutes)
-    validation.assert_smpte_seconds(seconds)
-    validation.assert_smpte_frames(frames, frame_rate)
+    arguments.check(validation.validate_smpte_frame_rate(frame_rate))
+    arguments.check(validation.validate_smpte_hours(hours))
+    arguments.check(validation.validate_smpte_minutes(minutes))
+    arguments.check(validation.validate_smpte_seconds(seconds))
+    arguments.check(validation.validate_smpte_frames(frames, frame_rate))
     fractional_frames = fractional_frames or 0
-    validation.assert_smpte_fractional_frames(fractional_frames)
+    arguments.check(
+      validation.validate_smpte_fractional_frames(fractional_frames))
     self.frame_rate = frame_rate
     self.hours = hours
     self.minutes = minutes
@@ -1533,14 +1538,14 @@ TimeSignatureEvent = class 'TimeSignatureEvent' : extends(MetaEvent) {
   set_time_signature = function(
       self, numerator, denominator,
       clocks_per_click, thirty_seconds_per_quarter)
-    validation.assert_8bit(numerator, 'Numerator')
-    validation.assert_denominator(denominator)
+    arguments.check(validation.validate_8bit(numerator, 'Numerator'))
+    arguments.check(validation.validate_denominator(denominator))
     clocks_per_click = clocks_per_click or 24
     thirty_seconds_per_quarter = thirty_seconds_per_quarter or 8
-    validation.assert_8bit(clocks_per_click, 'Clocks per metronome click')
-    validation.assert_8bit(
-      thirty_seconds_per_quarter,
-      'Thirty-seconds per quarter')
+    arguments.check(validation.validate_8bit(
+      clocks_per_click, 'Clocks per metronome click'))
+    arguments.check(validation.validate_8bit(
+      thirty_seconds_per_quarter, 'Thirty-seconds per quarter'))
     self.numerator = numerator
     self.denominator = denominator
     self.clocks_per_metronome_click = clocks_per_click
@@ -1622,8 +1627,8 @@ KeySignatureEvent = class 'KeySignatureEvent' : extends(MetaEvent) {
   -- @param sharps_flats number Number of sharps (+) or flats (-), from -7 to +7
   -- @param is_minor boolean True for minor key, false for major
   set_key_signature = function(self, sharps_flats, is_minor)
-    validation.assert_sharps_flats(sharps_flats)
-    validation.assert_boolean(is_minor, 'is_minor')
+    arguments.check(validation.validate_sharps_flats(sharps_flats))
+    arguments.check(validation.validate_boolean(is_minor, 'is_minor'))
     self.sharps_flats = sharps_flats
     self.is_minor = is_minor
     self._unknown_mode = nil

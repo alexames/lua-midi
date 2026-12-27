@@ -28,6 +28,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local channel_states = require 'lua-midi.channel_states'
 local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
@@ -60,16 +61,6 @@ local _code_to_frame_rate = {
   [30] = 30,
 }
 
---- Assert that the fields of a SMPTE time division are valid.
--- @local
-local function _assert_smpte_division(frame_rate, ticks_per_frame)
-  if frame_rate == nil or not _frame_rate_to_code[frame_rate] then
-    error(compat.format('Invalid SMPTE frame rate: %s', tostring(frame_rate)))
-  end
-  validation.assert_8bit(ticks_per_frame, 'Ticks per frame')
-  assert(ticks_per_frame > 0, 'Ticks per frame must be at least 1')
-end
-
 --- SMPTE time division.
 -- Represents SMPTE-based timing (frames per second + ticks per frame)
 -- as a proper value type with equality, cloning, and string conversion.
@@ -86,7 +77,7 @@ SmpteDivision = class 'SmpteDivision' {
   -- @raise error if frame_rate is not a valid SMPTE rate, or
   --   ticks_per_frame does not fit in a byte
   __init = function(self, frame_rate, ticks_per_frame)
-    _assert_smpte_division(frame_rate, ticks_per_frame)
+    validation.assert_smpte_division(frame_rate, ticks_per_frame)
     self.frame_rate = frame_rate
     self.ticks_per_frame = ticks_per_frame
   end,
@@ -94,7 +85,7 @@ SmpteDivision = class 'SmpteDivision' {
   [decorated('encoded', property)] = {
     get = function(self)
       -- The fields may have been assigned since the constructor checked them.
-      _assert_smpte_division(self.frame_rate, self.ticks_per_frame)
+      validation.assert_smpte_division(self.frame_rate, self.ticks_per_frame)
       -- The high byte is the negative frame rate in two's complement; the
       -- low byte is the unsigned ticks per frame.
       return -_frame_rate_to_code[self.frame_rate] * 256
@@ -113,9 +104,14 @@ SmpteDivision = class 'SmpteDivision' {
   end,
 
   __tostring = function(self)
+    -- Anything may have been assigned to the fields.
+    local function text(value)
+      if type(value) ~= 'number' then return tostring(value) end
+      return compat.format('%g', value)
+    end
     return compat.format(
-      'SMPTE(%g fps, %d tpf)',
-      self.frame_rate, self.ticks_per_frame)
+      'SMPTE(%s fps, %s tpf)',
+      text(self.frame_rate), text(self.ticks_per_frame))
   end,
 }
 
@@ -784,6 +780,8 @@ MidiFile = class 'MidiFile' {
   -- @param ticks_per_frame number Ticks per frame (sub-frame resolution)
   -- @raise error if frame_rate is invalid
   set_smpte_timing = function(self, frame_rate, ticks_per_frame)
+    arguments.check(
+      validation.validate_smpte_division(frame_rate, ticks_per_frame))
     self.ticks = SmpteDivision(frame_rate, ticks_per_frame)
   end,
 
@@ -889,7 +887,8 @@ MidiFile = class 'MidiFile' {
   -- @local
   _simultaneous_tracks = function(self, pattern)
     if not self:is_format_2() then return self.tracks end
-    local track = self.tracks[pattern]
+    -- Lists have methods, so other keys can give something too.
+    local track = type(pattern) == 'number' and self.tracks[pattern]
     if not track then
       error('Format 2 files need the index of one of their patterns', 3)
     end
@@ -1026,7 +1025,7 @@ MidiFile = class 'MidiFile' {
   --     state.controllers[midi.controller.volume.value])
   -- end
   get_channel_states = function(self, tick, pattern)
-    assert(type(tick) == 'number', 'Tick must be a number')
+    arguments.check(type(tick) == 'number', 'Tick must be a number')
     local states = channel_states.ChannelStates()
     local entries = _in_playing_order(self:_simultaneous_tracks(pattern))
     for _, entry in ipairs(entries) do
@@ -1130,6 +1129,8 @@ MidiFile = class 'MidiFile' {
   to_ticks_per_quarter = function(self)
     if not self:is_smpte() then return self:clone() end
     local frame_rate, ticks_per_frame = self:get_smpte_timing()
+    arguments.check(
+      validation.validate_smpte_division(frame_rate, ticks_per_frame))
     local tempo = 1000000
     if frame_rate == 29.97 then
       -- The nominal name of 30000/1001 frames per second
@@ -1163,9 +1164,12 @@ MidiFile = class 'MidiFile' {
   -- @param options table Optional settings
   -- @return MidiFile A new MIDI file
   transpose = function(self, semitones, options)
-    return self:_map_tracks(function(track)
-      return track:transpose(semitones, options)
-    end)
+    arguments.check_transpose(semitones, options)
+    local tracks = llx.List{}
+    for _, track in ipairs(self.tracks) do
+      tracks:insert(track:_transpose(semitones, options))
+    end
+    return self:_with_tracks(self.format, tracks)
   end,
 
   --- Change the notes of every track and leave everything else as it is; see
@@ -1176,6 +1180,7 @@ MidiFile = class 'MidiFile' {
   --   track; returns a `Note`, or nil to leave the note out
   -- @return MidiFile A new MIDI file
   map_notes = function(self, transform)
+    arguments.check_function(transform, 'Transform')
     local tracks = llx.List{}
     for i, track in ipairs(self.tracks) do
       tracks:insert(track:_map_notes(function(note)
@@ -1191,6 +1196,7 @@ MidiFile = class 'MidiFile' {
   -- @param options table Optional settings
   -- @return MidiFile A new MIDI file
   quantize = function(self, grid, options)
+    arguments.check_quantize(grid, options)
     return self:_map_tracks(function(track)
       return track:quantize(grid, options)
     end)
@@ -1208,8 +1214,8 @@ MidiFile = class 'MidiFile' {
       error('Files with SMPTE time division have no ticks per quarter note',
         2)
     end
-    validation.assert_ticks(self.ticks)
-    validation.assert_ticks(ticks)
+    arguments.check(validation.validate_ticks(self.ticks))
+    arguments.check(validation.validate_ticks(ticks))
     local copy = self:_map_tracks(function(track)
       return track:scale_ticks(ticks / self.ticks)
     end)
@@ -1224,6 +1230,7 @@ MidiFile = class 'MidiFile' {
   -- @param factor number Positive factor
   -- @return MidiFile A new MIDI file
   scale_ticks = function(self, factor)
+    arguments.check_scale(factor)
     return self:_map_tracks(function(track)
       return track:scale_ticks(factor)
     end)
@@ -1236,6 +1243,7 @@ MidiFile = class 'MidiFile' {
   -- @usage
   -- local later = song:shift(4 * 480)  -- by 4 quarter notes of 480 ticks
   shift = function(self, ticks)
+    arguments.check_ticks(ticks, 'Ticks')
     return self:_map_tracks(function(track) return track:shift(ticks) end)
   end,
 
@@ -1254,6 +1262,7 @@ MidiFile = class 'MidiFile' {
   -- local part = song:slice(math.floor(map:seconds_to_tick(10)),
   --                         math.floor(map:seconds_to_tick(20)))
   slice = function(self, start, finish, options)
+    arguments.check_slice(start, finish, options)
     if self:is_format_2() then
       return self:_map_tracks(function(track)
         return track:slice(start, finish, options)
@@ -1269,6 +1278,7 @@ MidiFile = class 'MidiFile' {
   --   the index of its track; returns whether to keep the event
   -- @return MidiFile A new MIDI file
   filter = function(self, predicate)
+    arguments.check_function(predicate, 'Predicate')
     local index = 0
     return self:_map_tracks(function(track)
       index = index + 1
@@ -1295,6 +1305,7 @@ MidiFile = class 'MidiFile' {
   -- @raise error if a file has format 2, or if files with SMPTE time
   --   division are joined with files with another time division
   concatenate = function(files)
+    arguments.check_array(files, 'Files', MidiFile)
     local converted = _with_same_division(files)
     local format = 0
     for _, file in ipairs(converted) do
@@ -1353,6 +1364,7 @@ MidiFile = class 'MidiFile' {
   -- @usage
   -- local song = MidiFile.merge{melody, accompaniment}
   merge = function(files)
+    arguments.check_array(files, 'Files', MidiFile)
     local parts = {}
     local moved = {}  -- what to send first
     local reset_by = {}  -- by port, the index of the file whose resets it gets
@@ -1392,8 +1404,9 @@ MidiFile = class 'MidiFile' {
   -- @return MidiFile A new MIDI file
   -- @raise error if this is a format 2 file
   loop = function(self, count)
-    assert(type(count) == 'number' and count >= 1 and count < math.huge
-      and count % 1 == 0, 'Count must be a whole number from 1')
+    arguments.check_loop(count)
+    arguments.check(
+      not self:is_format_2(), 'Format 2 files cannot be joined')
     local files = {}
     for i = 1, count do files[i] = self end
     return MidiFile.concatenate(files)

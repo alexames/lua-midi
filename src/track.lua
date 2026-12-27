@@ -21,6 +21,7 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local playback_state = require 'lua-midi.playback_state'
@@ -490,7 +491,10 @@ end
 -- What `Track:transpose` does with note numbers that are out of range, by
 -- the name of the option. Nil leaves the note out.
 local OUT_OF_RANGE = {
-  error = function(note_number) validation.assert_note(note_number) end,
+  error = function(note_number)
+    local _, problem = validation.validate_note(note_number)
+    error(problem, 4)  -- where `transpose` was called
+  end,
   octave = function(note_number)
     if note_number < 0 then return note_number % 12 end
     return note_number - 12 * math.ceil((note_number - 127) / 12)
@@ -512,23 +516,13 @@ local function _transpose_key(sharps_flats, semitones)
   return result
 end
 
---- Assert that a value is a whole, non-negative number of ticks.
--- @local
-local function _assert_ticks(ticks, name, level)
-  if type(ticks) ~= 'number' or not (ticks >= 0 and ticks < math.huge)
-      or ticks % 1 ~= 0 then
-    error(compat.format('%s must be a whole number of ticks from 0, got %s',
-      name, tostring(ticks)), level or 3)
-  end
-end
-
 --- Assert that the times of a note are valid and that it is not a note off.
 -- @param note Note The note
 -- @param level number The level at which to raise an error
 -- @local
 local function _assert_note(note, level)
-  _assert_ticks(note.start, 'Note start', level + 1)
-  _assert_ticks(note.duration, 'Note duration', level + 1)
+  arguments.check_ticks(note.start, 'Note start', level + 1)
+  arguments.check_ticks(note.duration, 'Note duration', level + 1)
   if note.velocity == 0 then
     error('The velocity of a note must be 1-127, got 0', level)
   end
@@ -916,7 +910,10 @@ Track = class 'Track' {
   -- @return Track A new track
   -- @raise error if a tick is negative or not a whole number
   from_absolute = function(entries)
-    for _, entry in ipairs(entries) do _assert_ticks(entry.tick, 'Tick') end
+    arguments.check(type(entries) == 'table', 'Entries must be an array')
+    for _, entry in ipairs(entries) do
+      arguments.check_ticks(entry.tick, 'Tick')
+    end
     local track = Track()
     local tick, last_tick = 0, 0
     local function append(event, at)
@@ -954,6 +951,7 @@ Track = class 'Track' {
   -- local track = Track.from_notes{
   --   Note(0, 480, 0, 60, 100), Note(480, 480, 0, 64, 100)}
   from_notes = function(notes)
+    arguments.check_array(notes, 'Notes', Note)
     local entries, starts = {}, {}
     for i, note in ipairs(notes) do
       _assert_note(note, 3)
@@ -1016,7 +1014,7 @@ Track = class 'Track' {
   -- @function Track:set_name
   -- @param name string The name
   set_name = function(self, name)
-    assert(type(name) == 'string', 'Name must be a string')
+    arguments.check(type(name) == 'string', 'Name must be a string')
     local event = self:_find_name()
     if event then
       event:set_text(name)
@@ -1076,6 +1074,7 @@ Track = class 'Track' {
   --   return note
   -- end)
   map_notes = function(self, transform)
+    arguments.check_function(transform, 'Transform')
     local mapped = self:_map_notes(transform)
     return mapped
   end,
@@ -1116,6 +1115,7 @@ Track = class 'Track' {
   -- @param tracks table Array of tracks
   -- @return Track A new track
   merge = function(tracks)
+    arguments.check_array(tracks, 'Tracks', Track)
     local merged = {}
     for _, track in ipairs(tracks) do
       for _, entry in ipairs(_record_routing(_entries(track))) do
@@ -1148,8 +1148,9 @@ Track = class 'Track' {
   -- @usage
   -- local marked = track:insert(960, event.MarkerEvent(0, 'Chorus'))
   insert = function(self, tick, events)
-    assert(type(tick) == 'number' and tick >= 0 and tick < math.huge
-      and tick % 1 == 0, 'Tick must be a whole number from 0')
+    arguments.check_ticks(tick, 'Tick')
+    arguments.check(type(events) == 'table',
+      'Events must be an event, an array of events or a track')
     if events.time_delta then events = {events} end
     local added = _entries({events = events.events or events})
     local entries = _record_routing(_entries(self))
@@ -1183,6 +1184,7 @@ Track = class 'Track' {
   --   return e.class ~= event.PitchWheelChangeEvent
   -- end)
   filter = function(self, predicate)
+    arguments.check_function(predicate, 'Predicate')
     local entries = _entries(self)
     for _, entry in ipairs(entries) do
       entry.is_dropped = not _is_end(entry.event)
@@ -1204,6 +1206,7 @@ Track = class 'Track' {
   -- @param tracks table Array of tracks
   -- @return Track A new track
   concatenate = function(tracks)
+    arguments.check_array(tracks, 'Tracks', Track)
     local parts = {}
     for i, track in ipairs(tracks) do
       parts[i] = {tracks = {track}, length = track:get_length()}
@@ -1310,8 +1313,7 @@ Track = class 'Track' {
   -- @param count number How many times to play the track, at least 1
   -- @return Track A new track
   loop = function(self, count)
-    assert(type(count) == 'number' and count >= 1 and count < math.huge
-      and count % 1 == 0, 'Count must be a whole number from 1')
+    arguments.check_loop(count)
     local tracks = {}
     for i = 1, count do tracks[i] = self end
     return Track.concatenate(tracks)
@@ -1374,14 +1376,18 @@ Track = class 'Track' {
   -- @return Track A new track
   -- @raise error if a note would leave the range 0-127, by default
   transpose = function(self, semitones, options)
-    options = options or {}
-    assert(type(semitones) == 'number' and semitones % 1 == 0
-      and semitones >= -0xFFFF and semitones <= 0xFFFF,
-      'Semitones must be a whole number within 65535')
-    local out_of_range = options.out_of_range or 'error'
-    assert(OUT_OF_RANGE[out_of_range],
-      "out_of_range must be 'error', 'octave', 'clamp' or 'drop'")
+    arguments.check_transpose(semitones, options)
+    local transposed = self:_transpose(semitones, options)
+    return transposed
+  end,
 
+  --- Transpose the notes of the track; see `transpose`.
+  -- An error for a note is raised where the function was called that calls
+  -- this one.
+  -- @local
+  _transpose = function(self, semitones, options)
+    options = options or {}
+    local out_of_range = options.out_of_range or 'error'
     local track = self:clone()
     local entries, is_any_dropped = _record_routing(_entries(track)), false
     for _, entry in ipairs(entries) do
@@ -1435,10 +1441,8 @@ Track = class 'Track' {
   --   each note to the grid too, giving it at least one grid step
   -- @return Track A new track
   quantize = function(self, grid, options)
-    assert(type(grid) == 'number' and grid >= 1 and grid % 1 == 0,
-      'Grid must be a positive whole number of ticks')
+    arguments.check_quantize(grid, options)
     local strength = options and options.strength or 1
-    assert(strength >= 0 and strength <= 1, 'Strength must be 0-1')
 
     local function snap(tick)
       local target = math.floor(tick / grid + 0.5) * grid
@@ -1513,8 +1517,7 @@ Track = class 'Track' {
   -- @param factor number Positive factor
   -- @return Track A new track
   scale_ticks = function(self, factor)
-    assert(type(factor) == 'number' and factor > 0 and factor < math.huge,
-      'Factor must be a positive number')
+    arguments.check_scale(factor)
     local entries = _entries(self)
     local note_pairs = _pair_notes(entries)
     for _, entry in ipairs(entries) do
@@ -1533,7 +1536,7 @@ Track = class 'Track' {
   -- @param ticks number Number of ticks to add, a whole number from 0
   -- @return Track A new track
   shift = function(self, ticks)
-    _assert_ticks(ticks, 'Ticks')
+    arguments.check_ticks(ticks, 'Ticks')
     local entries = _record_routing(_entries(self))
     local is_any_sent = false
     for _, entry in ipairs(entries) do
@@ -1572,6 +1575,7 @@ Track = class 'Track' {
   --     if no channel event lies between them.
   -- @return Track A new track
   slice = function(self, start, finish, options)
+    arguments.check_slice(start, finish, options)
     return Track._slice_together({self}, start, finish, options)[1]
   end,
 
@@ -1583,13 +1587,6 @@ Track = class 'Track' {
   _slice_together = function(tracks, start, finish, options)
     options = options or {}
     local notes = options.notes or 'cut'
-    assert(notes == 'cut' or notes == 'drop',
-      "The notes option must be 'cut' or 'drop'")
-    assert(type(start) == 'number' and start >= 0 and start % 1 == 0,
-      'Start must be a tick')
-    assert(finish == nil or type(finish) == 'number'
-      and finish >= start and finish % 1 == 0,
-      'Finish must be a tick that is not before the start')
     finish = finish or math.huge
 
     local track_entries, everything = {}, {}
