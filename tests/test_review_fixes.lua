@@ -219,6 +219,65 @@ describe('Building from notes', function()
     expect(notes[1] == notes[2]).to.be_false()
     expect(Track.from_notes{} == Track{END(0)}).to.be_true()
   end)
+
+  it('should give each note its own note off', function()
+    for _, notes in ipairs{
+      {Note(7, 3, 0, 60, 1, 11), Note(5, 5, 0, 60, 2, 22)},
+      {Note(0, 15, 0, 60, 1, 11), Note(0, 5, 0, 60, 2, 22)},
+      {Note(10, 5, 0, 60, 1, 11), Note(10, 0, 0, 60, 2, 22)},
+      {Note(0, 9, 0, 60, 1, 0, false), Note(0, 9, 0, 60, 2, 8)},
+    } do
+      -- The second one starts or ends first.
+      local result = Track.from_notes(notes):get_notes()
+      expect(#result).to.be_equal_to(2)
+      expect(result[1] == notes[2]).to.be_true()
+      expect(result[2] == notes[1]).to.be_true()
+    end
+    local lengths = {}
+    for _, note in ipairs(Track.from_notes{
+        Note(0, 5, 0, 60, 5), Note(0, 9, 0, 60, 9), Note(0, 7, 0, 60, 7)}
+        :get_notes()) do
+      expect(note.velocity).to.be_equal_to(note.duration)
+      table.insert(lengths, note.duration)
+    end
+    expect(table.concat(lengths, ' ')).to.be_equal_to('5 7 9')
+  end)
+
+  it('should keep the order of notes at the same tick', function()
+    local track = Track.from_notes{
+      Note(0, 7, 0, 60, 1), Note(0, 9, 0, 64, 2), Note(0, 5, 0, 60, 3),
+      Note(5, 0, 0, 62, 4), Note(5, 4, 0, 60, 5)}
+    expect(track == Track{
+      on(0, 0, 60, 3), on(0, 0, 64, 2), on(0, 0, 60, 1), off(5, 0, 60, 0),
+      on(0, 0, 62, 4), off(0, 0, 62, 0), on(0, 0, 60, 5), off(2, 0, 60, 0),
+      off(2, 0, 64, 0), off(0, 0, 60, 0), END(0)}).to.be_true()
+    -- The first and the last one end together, but were not listed so.
+    expect(Track.from_notes{
+      Note(2, 3, 0, 60, 1, 7), Note(5, 4, 0, 60, 2, 8), Note(1, 4, 0, 64, 3),
+      Note(0, 5, 0, 60, 4, 9)} == Track{
+      on(0, 0, 60, 4), on(1, 0, 64, 3), on(1, 0, 60, 1), off(3, 0, 60, 9),
+      off(0, 0, 64, 0), off(0, 0, 60, 7), on(0, 0, 60, 2), off(4, 0, 60, 8),
+      END(0)}).to.be_true()
+  end)
+
+  it('should put notes without a port on port 0', function()
+    local note = {start = 1, duration = 5, channel = 2, note_number = 60,
+      velocity = 3, release_velocity = 4, is_terminated = true}
+    expect(Track.from_notes{note} ==
+      Track{on(1, 2, 60, 3), off(5, 2, 60, 4), END(0)}).to.be_true()
+  end)
+
+  it('should say where it was called with a wrong note', function()
+    for _, note in ipairs{
+        Note(-1, 1, 0, 60, 1), Note(0, 0.5, 0, 60, 1), Note(0, 1, 0, 60, 0)} do
+      local ok, message = pcall(function()
+        Track.from_notes{note}
+        return true
+      end)
+      expect(ok).to.be_false()
+      expect(message:match('^.*test_review_fixes%.lua:%d+: ')).to.be_truthy()
+    end
+  end)
 end)
 
 describe('Quantizing notes to one tick', function()

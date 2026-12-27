@@ -601,8 +601,8 @@ local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
 --- Find the messages with which a file resets devices before it plays, and
 -- what it sends before them.
 -- These resets come before the first note on their MIDI port. If there is no
--- note, they come before the last channel event, as a reset after it prepares
--- nothing.
+-- note, they come up to the tick of the first other message to the port, as
+-- what is sent before a later one can be for the notes of other files.
 -- @param file MidiFile The file
 -- @return table Array of entries in the order they are played, each with a
 --   message or channel event as `event`, its `tick`, its `port` and whether it
@@ -610,28 +610,30 @@ local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
 -- @local
 local function _find_opening(file)
   local entries = _in_playing_order(file.tracks)
-  local sent = {}  -- by port, what comes before the first note
+  -- By port, what comes before the first note, and the tick of the first
+  -- message that is not a reset
+  local sent = {}
   for _, entry in ipairs(entries) do
     local event = entry.event
-    local list = sent[entry.port] or {}
+    local list = sent[entry.port] or {tick = math.huge}
     sent[entry.port] = list
     if not list.has_note and not midi_event.MetaEvent:__isinstance(event) then
       table.insert(list, entry)
-      list.has_channel_event = list.has_channel_event or event.channel ~= nil
+      if not sysex.is_reset(event) then
+        list.tick = math.min(list.tick, entry.tick)
+      end
       list.has_note =
         event.class == midi_event.NoteBeginEvent and event.velocity > 0
     end
   end
 
   for _, list in pairs(sent) do
-    local is_followed = not list.has_channel_event
     local is_opening, is_undone = false, false
     for i = #list, 1, -1 do
       local entry = list[i]
       local event = entry.event
-      if event.channel then
-        is_followed = true
-      elseif is_followed and sysex.is_reset(event) then
+      if (list.has_note or entry.tick <= list.tick)
+          and sysex.is_reset(event) then
         is_opening = true
         is_undone = is_undone or not event.data
           or IS_COMMON_NUMBER[event.data[2]] ~= nil
@@ -662,30 +664,31 @@ local IS_ROUTING = {
 -- @local
 local function _send_first(track, messages)
   local events = track.events
+  local ordered = llx.List{}
   local position = 1
   while events[position] and events[position].time_delta == 0
       and midi_event.MetaEvent:__isinstance(events[position])
       and events[position].class ~= midi_event.EndOfTrackEvent
       and not IS_ROUTING[events[position].class] do
+    table.insert(ordered, events[position])
     position = position + 1
   end
 
-  local function add(event)
-    event.time_delta = 0
-    table.insert(events, position, event)
-    position = position + 1
-  end
   local port = 0
   local function change_port(new_port)
     if new_port == port then return end
     port = new_port
-    add(midi_event.PortChannelPrefixEvent(0, {port}))
+    table.insert(ordered, midi_event.PortChannelPrefixEvent(0, {port}))
   end
   for _, message in ipairs(messages) do
     change_port(message.port)
-    add(message.event)
+    message.event.time_delta = 0
+    table.insert(ordered, message.event)
   end
   change_port(0)
+
+  for i = position, #events do table.insert(ordered, events[i]) end
+  track.events = ordered
 end
 
 --- List the events a file needs at its start when it follows another.
@@ -1165,6 +1168,23 @@ MidiFile = class 'MidiFile' {
     end)
   end,
 
+  --- Change the notes of every track and leave everything else as it is; see
+  -- `Track:map_notes`. The notes of a track are written before the function
+  -- gets those of the next one.
+  -- @function MidiFile:map_notes
+  -- @param transform function Called with a `Note` and the index of its
+  --   track; returns a `Note`, or nil to leave the note out
+  -- @return MidiFile A new MIDI file
+  map_notes = function(self, transform)
+    local tracks = llx.List{}
+    for i, track in ipairs(self.tracks) do
+      tracks:insert(track:_map_notes(function(note)
+        return transform(note, i)
+      end))
+    end
+    return self:_with_tracks(self.format, tracks)
+  end,
+
   --- Move the notes of every track towards a grid; see `Track:quantize`.
   -- @function MidiFile:quantize
   -- @param grid number Grid spacing in ticks
@@ -1311,18 +1331,20 @@ MidiFile = class 'MidiFile' {
   -- controllers and notes of these channels.
   --
   -- Messages that reset a device (see `sysex.is_reset`) would undo the
-  -- settings of the other files. So a port only gets those of one file, the
-  -- first that resets it before its first note there. They are sent at the
-  -- start, after all that this file sends to the port before them, and a GS
-  -- or XG mode that they turn on applies to all files. To give a device time
-  -- to reset, `shift` the files before.
+  -- settings of the other files. So a port only gets the resets that one file
+  -- starts with, the first file that has any. They are sent at the start,
+  -- after all that this file sends to the port before them, and a GS or XG
+  -- mode that they turn on applies to all files. To give a device time to
+  -- reset, `shift` the files before.
   --
-  -- The other files lose their resets, and what they send to the port before
-  -- those that come before their first note there, as a reset undoes it. One
-  -- with a device number other than 7Fh (all) and 10h (the default) does not
-  -- count for that. Resets after the first note, or after the last channel
-  -- event of a file without notes on the port, are only kept in the first
-  -- file, and undo the settings of all files.
+  -- A file starts with the resets before its first note on the port. If it
+  -- has no note there, its settings may be for other files, so only resets up
+  -- to the tick of the first of these count. The other files lose the resets
+  -- they start with, and what they send to the port before them, as a reset
+  -- undoes it; one with a device number other than 7Fh (all) and 10h (the
+  -- default) does not count for that. Later resets, such as those in the
+  -- repetitions of a looped file, are only kept in the first file and undo
+  -- the settings of all files, so such a file is better not the first one.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time

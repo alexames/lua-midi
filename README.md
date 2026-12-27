@@ -100,6 +100,12 @@ local slower = song:scale_ticks(2)
 local later = song:shift(4 * 480)
 local together = midi.MidiFile.merge{slower, later}
 
+-- Change notes without touching anything else, or leave some out with nil
+local staccato = song:map_notes(function(note)
+  note.duration = math.ceil(note.duration / 2)
+  return note
+end)
+
 -- Add, remove, join and repeat; these return new tracks and files too
 local marked = track:insert(960, midi.event.MarkerEvent(0, 'Chorus'))
 local without_bends = song:filter(function(event, tick)
