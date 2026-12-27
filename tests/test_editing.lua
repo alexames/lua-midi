@@ -215,4 +215,165 @@ describe('Quantizing', function()
   end)
 end)
 
+describe('Changing resolution', function()
+  it('should round absolute ticks', function()
+    local track = Track()
+    for _ = 1, 30 do table.insert(track.events, on(1, 0, 60, 1)) end
+    local file = MidiFile{format = 0, ticks = 3, tracks = {track}}
+    local result = file:change_resolution(4)
+    expect(result.ticks).to.be_equal_to(4)
+    expect(result.tracks[1]:get_length()).to.be_equal_to(40)
+    expect(near(result:get_duration(), file:get_duration())).to.be_true()
+    expect(file.ticks).to.be_equal_to(3)
+    expect(track.events[1].time_delta).to.be_equal_to(1)
+  end)
+
+  it('should be exact between multiples', function()
+    local file = MidiFile{format = 0, ticks = 96, tracks = {Track{
+      on(7, 0, 60, 1), off(5, 0, 60, 0), event.EndOfTrackEvent(3)}}}
+    expect(file:change_resolution(480):change_resolution(96) == file)
+      .to.be_true()
+  end)
+
+  it('should reject invalid resolutions and SMPTE division', function()
+    local file = MidiFile{ticks = 96}
+    expect(pcall(file.change_resolution, file, 0)).to.be_false()
+    expect(pcall(file.change_resolution, file, 1.5)).to.be_false()
+    file:set_smpte_timing(25, 40)
+    expect(pcall(file.change_resolution, file, 96)).to.be_false()
+    expect(pcall(Track().scale_ticks, Track(), 0)).to.be_false()
+  end)
+end)
+
+describe('Slicing', function()
+  local function cc(time_delta, number, value)
+    return event.ControllerChangeEvent(time_delta, 0, number, value)
+  end
+  local EndOfTrack = event.EndOfTrackEvent
+
+  -- Compares a track, less its End of Track event, with the given events
+  local function check(track, ...)
+    local expected = Track{...}
+    table.insert(expected.events, track.events[#track.events])
+    expect(tostring(track)).to.be_equal_to(tostring(expected))
+    expect(track == expected).to.be_true()
+  end
+
+  local crossing = Track{
+    on(0, 0, 60, 1), on(10, 0, 61, 1), off(5, 0, 61, 0), off(5, 0, 60, 9),
+    on(5, 0, 62, 1), off(10, 0, 62, 0), on(5, 0, 63, 1), EndOfTrack(20),
+  }
+
+  it('should cut notes at the edges', function()
+    local part = crossing:slice(15, 30)
+    expect(notes(part)).to.be_equal_to('0+5:60 10+5:62')
+    expect(part:get_length()).to.be_equal_to(15)
+    expect(notes(crossing:slice(10, 45)))
+      .to.be_equal_to('0+10:60 0+5:61 15+10:62 30+5:63')
+    expect(notes(crossing)).to.be_equal_to('0+20:60 10+5:61 25+10:62 40+20:63')
+  end)
+
+  it('should drop notes crossing the edges when asked to', function()
+    local options = {notes = 'drop'}
+    expect(notes(crossing:slice(5, 30, options))).to.be_equal_to('5+5:61')
+    expect(notes(crossing:slice(10, 35, options)))
+      .to.be_equal_to('0+5:61 15+10:62')
+  end)
+
+  it('should give the whole track by default', function()
+    expect(crossing:slice(0) == crossing).to.be_true()
+    expect(crossing:slice(0, 1000) == crossing).to.be_true()
+    expect(crossing:slice(41):get_notes()[1].is_terminated).to.be_false()
+  end)
+
+  it('should allow empty parts', function()
+    check(crossing:slice(10, 10))
+    check(crossing:slice(500))
+    check(Track():slice(5, 9))
+  end)
+
+  it('should repeat the settings in effect', function()
+    local track = Track{
+      event.SequenceNameEvent(0, 'Lead'),
+      event.SetTempoEvent(0, 400000), event.TextEvent(0, 'gone'),
+      cc(0, 7, 90), event.ProgramChangeEvent(0, 0, 5), cc(1, 7, 100),
+      event.PitchWheelChangeEvent(0, 0, 9000), cc(0, 123, 0),
+      event.SystemExclusiveEvent(0, {1}), cc(9, 1, 3), EndOfTrack(5),
+    }
+    check(track:slice(10),
+      event.SequenceNameEvent(0, 'Lead'), event.SetTempoEvent(0, 400000),
+      event.ProgramChangeEvent(0, 0, 5), cc(0, 7, 100),
+      event.PitchWheelChangeEvent(0, 0, 9000), cc(0, 1, 3))
+    check(track:slice(10, nil, {state = false}), cc(0, 1, 3))
+  end)
+
+  it('should not repeat a tempo that is replaced at the start', function()
+    local track = Track{
+      event.SetTempoEvent(0, 400000), event.SetTempoEvent(10, 300000)}
+    check(track:slice(10), event.SetTempoEvent(0, 300000))
+  end)
+
+  it('should keep a program with the bank it was chosen from', function()
+    local track = Track{
+      cc(0, 32, 2), cc(0, 0, 1), event.ProgramChangeEvent(0, 0, 5),
+      cc(0, 0, 3), EndOfTrack(10),
+    }
+    check(track:slice(5), cc(0, 32, 2), cc(0, 0, 1),
+      event.ProgramChangeEvent(0, 0, 5), cc(0, 0, 3))
+  end)
+
+  it('should repeat parameters and the selection', function()
+    local track = Track(midi.rpn_events(0, 0, 0, 1536))
+    for _, e in ipairs{
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(10, 38, 4),
+    } do table.insert(track.events, e) end
+    local part = track:slice(5)
+    check(part,
+      cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 38, 0),
+      cc(0, 99, 1), cc(0, 98, 2), cc(0, 6, 3), cc(0, 38, 0),
+      cc(0, 99, 1), cc(0, 98, 2), cc(5, 38, 4))
+    local changes = midi.parameter_changes(part)
+    expect(changes[#changes].value).to.be_equal_to(388)
+    -- Deselected at the end
+    track = Track(midi.rpn_events(0, 0, 0, 1536))
+    table.insert(track.events, EndOfTrack(10))
+    check(track:slice(5), cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12),
+      cc(0, 38, 0), cc(0, 101, 127), cc(0, 100, 127))
+  end)
+
+  it('should take settings from all tracks of a file', function()
+    local file = MidiFile{format = 1, ticks = 96, tracks = {
+      Track{event.SetTempoEvent(0, 400000),
+            event.ProgramChangeEvent(5, 0, 1), EndOfTrack(20)},
+      Track{event.ProgramChangeEvent(0, 0, 2), on(8, 0, 60, 1),
+            off(8, 0, 60, 0)},
+    }}
+    local part = file:slice(10, 20)
+    expect(part.ticks).to.be_equal_to(96)
+    check(part.tracks[1], event.SetTempoEvent(0, 400000),
+      event.ProgramChangeEvent(0, 0, 1))
+    check(part.tracks[2], on(0, 0, 60, 1), off(6, 0, 60, 0))
+    -- The patterns of format 2 are independent
+    file.format = 2
+    check(file:slice(10, 20).tracks[2], event.ProgramChangeEvent(0, 0, 2),
+      on(0, 0, 60, 1), off(6, 0, 60, 0))
+  end)
+
+  it('should keep ports', function()
+    local port = event.PortChannelPrefixEvent
+    local track = Track{port(0, 1), cc(0, 7, 5), on(10, 0, 60, 1),
+      off(5, 0, 60, 0)}
+    check(track:slice(5), port(0, 1), cc(0, 7, 5), on(5, 0, 60, 1),
+      off(5, 0, 60, 0))
+  end)
+
+  it('should reject invalid arguments', function()
+    local track = Track()
+    expect(pcall(track.slice, track, -1)).to.be_false()
+    expect(pcall(track.slice, track, 1.5)).to.be_false()
+    expect(pcall(track.slice, track, 5, 4)).to.be_false()
+    expect(pcall(track.slice, track, 0, 1, {notes = 'x'})).to.be_false()
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)

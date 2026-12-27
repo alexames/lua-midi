@@ -405,6 +405,51 @@ MidiFile = class 'MidiFile' {
     end)
   end,
 
+  --- Change the number of ticks per quarter note, keeping the timing.
+  -- See `Track:scale_ticks` for how ticks are rounded.
+  -- @function MidiFile:change_resolution
+  -- @param ticks number New number of ticks per quarter note
+  -- @return MidiFile A new MIDI file
+  -- @raise error if the file uses SMPTE time division, which does not
+  --   count ticks per quarter note
+  change_resolution = function(self, ticks)
+    if self:is_smpte() then
+      error('Files with SMPTE time division have no ticks per quarter note',
+        2)
+    end
+    validation.assert_ticks(self.ticks)
+    validation.assert_ticks(ticks)
+    local copy = self:_map_tracks(function(track)
+      return track:scale_ticks(ticks / self.ticks)
+    end)
+    copy.ticks = ticks
+    return copy
+  end,
+
+  --- Cut out the part of the file between two ticks.
+  -- See `Track:slice` for the options. Settings in effect at the start are
+  -- those of all tracks together, except in a format 2 file, whose patterns
+  -- are sliced independently.
+  -- @function MidiFile:slice
+  -- @param start number First tick to include
+  -- @param finish number|nil Tick to stop before (default: the end)
+  -- @param options table Optional settings
+  -- @return MidiFile A new MIDI file
+  -- @usage
+  -- -- From 10 to 20 seconds
+  -- local map = song:get_tempo_map()
+  -- local part = song:slice(math.floor(map:seconds_to_tick(10)),
+  --                         math.floor(map:seconds_to_tick(20)))
+  slice = function(self, start, finish, options)
+    if self:is_format_2() then
+      return self:_map_tracks(function(track)
+        return track:slice(start, finish, options)
+      end)
+    end
+    return self:_with_tracks(self.format,
+      midi_track.Track._slice_together(self.tracks, start, finish, options))
+  end,
+
   --- Internal function to read a MidiFile from an open file handle.
   -- @param file file File handle opened in binary read mode
   -- @param options table Optional; see `read`
