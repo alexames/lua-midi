@@ -65,6 +65,16 @@ describe('Measure map', function()
     expect(measures:position_to_tick(1, 2)).to.be_equal_to(1.5)
   end)
 
+  it('should keep fractions of ticks', function()
+    local measures = map(480, {0, 3, 4}, {1000, 7, 8})
+    for _, tick in ipairs{0.1, 100.3, 479.99, 1000.7, 98765.4321} do
+      local result =
+        measures:position_to_tick(measures:tick_to_position(tick))
+      expect(math.abs(result - tick) < 1e-5).to.be_true()
+    end
+    expect(measures:position_to_tick(1, 1, 0.1)).to.be_equal_to(0.1)
+  end)
+
   it('should follow the 32nd notes per quarter note', function()
     expect_positions(map(100, {0, 4, 4, 16}), {[50] = '1 2 0', [200] = '2 1 0'})
   end)
@@ -75,9 +85,10 @@ describe('Measure map', function()
 
   it('should reject invalid positions', function()
     local measures = map(100, {0, 3, 4})
-    for _, invalid in ipairs{{0}, {1.5}, {1, 0}, {1, 4}, {1, 1.5}} do
+    for _, invalid in ipairs{{0}, {1.5}, {1, 0}, {1, 4}, {1, 1.5},
+        {1, 1, -1}, {1, 1, math.huge}, {1, 1, 0 / 0}} do
       expect(pcall(measures.position_to_tick, measures,
-        invalid[1], invalid[2])).to.be_false()
+        invalid[1], invalid[2], invalid[3])).to.be_false()
     end
     expect(pcall(measures.tick_to_position, measures, -1)).to.be_false()
   end)

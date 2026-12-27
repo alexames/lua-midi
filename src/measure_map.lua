@@ -110,7 +110,7 @@ MeasureMap = class 'MeasureMap' {
   -- @param measure number Measure, from 1
   -- @param beat number Beat, from 1 to the numerator of the time signature
   --   (default 1)
-  -- @param offset number Ticks to add (default 0)
+  -- @param offset number Ticks to add, from 0 (default 0)
   -- @return number Absolute tick, a fraction if the position does not fall
   --   on a tick
   position_to_tick = function(self, measure, beat, offset)
@@ -122,9 +122,14 @@ MeasureMap = class 'MeasureMap' {
       and beat <= change.numerator,
       'Beat must be a whole number from 1 to the beats of the measure')
     local beats = (measure - change.measure) * change.numerator + beat - 1
-    -- The offset is added in parts, where it is a whole number again.
-    local parts = beats * change._parts_per_beat
-      + math.floor(offset * change._parts_per_tick + 0.5)
+    assert(type(offset) == 'number' and offset >= 0 and offset < math.huge,
+      'Offset must be a number from 0')
+    -- An offset that tick_to_position gave for a whole tick is a whole
+    -- number of parts, apart from rounding.
+    local extra = offset * change._parts_per_tick
+    local rounded = math.floor(extra + 0.5)
+    if math.abs(extra - rounded) < 1e-4 then extra = rounded end
+    local parts = beats * change._parts_per_beat + extra
     return _whole(change.tick + parts / change._parts_per_tick)
   end,
 }

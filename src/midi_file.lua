@@ -355,6 +355,8 @@ MidiFile = class 'MidiFile' {
       error('Files with SMPTE time division have no ticks per quarter note',
         2)
     end
+    -- Raises an error for a missing pattern at the caller
+    self:_simultaneous_tracks(pattern)
     return measure_map.MeasureMap(
       self.ticks, self:get_time_signature_map(pattern))
   end,
