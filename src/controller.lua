@@ -273,7 +273,7 @@ function parameter_changes(track)
             value = change.value,
           }
           table.insert(changes, entry)
-          pending[address] = change.is_high and entry or nil
+          pending[address] = number == 6 and entry or nil
         end
       end
     end

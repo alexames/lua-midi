@@ -81,7 +81,7 @@ ChannelStates = class 'ChannelStates' {
   __init = function(self)
     self._states = {}  -- by address, which is port * 16 + channel
     self._is_used = {}  -- by address
-    self._parameters = {}  -- by port
+    self._parameters = playback_state.new_parameter_state()
   end,
 
   --- Go through the channels that events were sent to.
@@ -171,10 +171,7 @@ ChannelStates = class 'ChannelStates' {
       _set_controller(state, number, event.value)
     end
 
-    local parameters =
-      self._parameters[port] or playback_state.new_parameter_state()
-    self._parameters[port] = parameters
-    local change = parameters:advance(event, port)
+    local change = self._parameters:advance(event, port)
     if change then
       local values = change.is_registered and state.registered_parameters
         or state.non_registered_parameters
@@ -185,7 +182,7 @@ ChannelStates = class 'ChannelStates' {
   --- Forget the settings of the channels of a port.
   -- @local
   _forget = function(self, port)
-    self._parameters[port] = nil
+    self._parameters:forget(port)
     for channel = 0, 15 do
       local state = self._states[port * 16 + channel]
       if state then

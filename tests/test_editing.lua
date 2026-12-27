@@ -545,6 +545,61 @@ describe('Slicing', function()
     check(part.tracks[2])
   end)
 
+  it('should leave out settings that a reset has undone', function()
+    local reset = midi.sysex.gm_reset
+    for _, channel in ipairs{0, 15} do
+      local function program(number)
+        return event.ProgramChangeEvent(0, channel, number)
+      end
+      local function control(number, value)
+        return event.ControllerChangeEvent(0, channel, number, value)
+      end
+      local function check_after(events, ...)
+        local track = Track{
+          event.SequenceNameEvent(0, 'a'), event.SetTempoEvent(0, 400000),
+          program(5), control(7, 90), control(101, 0), control(100, 1),
+          control(6, 3), control(0, 8),
+          event.PitchWheelChangeEvent(0, channel, 5),
+          event.ChannelPressureChangeEvent(0, channel, 5)}
+        track.events:extend(events)
+        table.insert(track.events, EndOfTrack(20))
+        check(track:slice(20), event.SequenceNameEvent(0, 'a'),
+          event.SetTempoEvent(0, 400000), ...)
+      end
+      check_after{reset(10)}
+      -- Also by one right at the start, which is part of the new track
+      check_after({reset(20)}, reset(0))
+      -- What was sent before it is not known any more: the bank, the number
+      -- of a parameter, and the high byte of its value.
+      check_after({reset(10), program(6), control(100, 1), control(6, 4)},
+        program(6), control(100, 1))
+      check_after(
+        {reset(10), control(101, 0), control(100, 1), control(38, 4)},
+        control(101, 0), control(100, 1), control(38, 4),
+        control(101, 0), control(100, 1))
+    end
+  end)
+
+  it('should only take resets of the same port into account', function()
+    local port = event.PortChannelPrefixEvent
+    local file = MidiFile{format = 1, ticks = 96, tracks = {
+      Track{port(0, 1), cc(0, 7, 5), midi.sysex.gs_reset(10), EndOfTrack(9)},
+      Track{cc(0, 7, 6), event.SystemResetEvent(20), EndOfTrack(9)},
+      Track{port(0, 1), cc(0, 10, 7), on(20, 0, 60, 1), off(5, 0, 60, 0)},
+    }}
+    local part = file:slice(15)
+    check(part.tracks[1])
+    check(part.tracks[2], cc(0, 7, 6), event.SystemResetEvent(5))
+    check(part.tracks[3], port(5, 1), on(0, 0, 60, 1), off(5, 0, 60, 0))
+    -- The settings before a reset at the start would be sent after it here.
+    file.tracks[1], file.tracks[2] = file.tracks[2], file.tracks[1]
+    file.tracks[2].events[3].time_delta = 20
+    part = file:slice(20)
+    check(part.tracks[1], event.SystemResetEvent(0))
+    check(part.tracks[2], port(0, 1), midi.sysex.gs_reset(0))
+    check(part.tracks[3], port(0, 1), on(0, 0, 60, 1), off(5, 0, 60, 0))
+  end)
+
   it('should keep ports', function()
     local port = event.PortChannelPrefixEvent
     local track = Track{port(0, 1), cc(0, 7, 5), on(10, 0, 60, 1),

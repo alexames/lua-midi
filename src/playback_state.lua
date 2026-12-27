@@ -9,6 +9,7 @@
 local llx = require 'llx'
 local compat = require 'llx.compat'
 local midi_event = require 'lua-midi.event'
+local sysex = require 'lua-midi.sysex'
 
 local _ENV, _M = llx.environment.create_module_environment()
 
@@ -39,18 +40,23 @@ end
 
 --- Follow the parameter that data entry applies to on every channel.
 -- @return table State with a method `advance(event, port)`, which returns
---   {is_registered=, parameter=, value=, is_high=} if the event sets a
---   parameter, and `selection(address)`, which returns the kind of the
---   selected one, 'rpn', 'nrpn' or nil, and a table with the number of
---   either kind: the bytes `msb` and `lsb`, as far as they were sent since
---   the last Reset All Controllers. An address is port * 16 + channel.
+--   {is_registered=, parameter=, value=, has_high=} if the event sets a
+--   parameter, where `has_high` tells whether the high byte of the value is
+--   known; `selection(address)`, which returns the kind of the selected one,
+--   'rpn', 'nrpn' or nil, and a table with the number of either kind: the
+--   bytes `msb` and `lsb`, as far as they were sent since the last Reset All
+--   Controllers; and `forget(port)`, for when the device is reset. An address
+--   is port * 16 + channel.
 function new_parameter_state()
   local channels = {}
 
   local function get(address)
     local channel = channels[address]
     if not channel then
-      channel = {rpn = {}, nrpn = {}, values = {rpn = {}, nrpn = {}}}
+      channel = {
+        rpn = {}, nrpn = {},
+        values = {rpn = {}, nrpn = {}}, has_high = {rpn = {}, nrpn = {}},
+      }
       channels[address] = channel
     end
     return channel
@@ -99,12 +105,18 @@ function new_parameter_state()
         value = math.max(value - 1, 0)
       end
       values[parameter] = value
+      local has_high = channel.has_high[kind]
+      has_high[parameter] = has_high[parameter] or number == 6
       return {
         is_registered = kind == 'rpn',
         parameter = parameter,
         value = value,
-        is_high = number == 6,
+        has_high = has_high[parameter],
       }
+    end,
+
+    forget = function(_, port)
+      for address = port * 16, port * 16 + 15 do channels[address] = nil end
     end,
   }
 end
@@ -149,7 +161,6 @@ function events_in_effect(entries, start)
   local banks = {}
   local parameters = new_parameter_state()
   local parameter_entries = {}  -- by address, the last entry for parameters
-  local has_high_byte = {}  -- by the key of a parameter
   local channel_tracks = {}  -- by address, the first track using it
 
   local function set(key, entry, order, events)
@@ -205,9 +216,7 @@ function events_in_effect(entries, start)
         }
         -- A high byte that was never sent is not known. Only a step can make
         -- a value that needs one then.
-        has_high_byte[key] =
-          has_high_byte[key] or change.is_high or change.value > 0x7F
-        if has_high_byte[key] then
+        if change.has_high or change.value > 0x7F then
           table.insert(events,
             controller_event(entry, 6, rshift(change.value, 7)))
         end
@@ -219,6 +228,16 @@ function events_in_effect(entries, start)
         parameter_entries[address] = entry
       end
     end
+  end
+
+  --- Forget the settings of the channels of a port, as a reset undoes them.
+  local function forget(port)
+    for key, setting in pairs(settings) do
+      local entry = setting.entry
+      if entry.event.channel and entry.port == port then settings[key] = nil end
+    end
+    for address = port * 16, port * 16 + 15 do banks[address] = nil end
+    parameters:forget(port)
   end
 
   for order, entry in ipairs(entries) do
@@ -234,7 +253,10 @@ function events_in_effect(entries, start)
       -- With a channel prefix it names the instrument of that channel only.
       key = NAMES[class] .. '/' .. entry.track .. '/' .. (entry.prefix or '')
     end
-    if entry.tick == start then
+    if not entry.event.channel and sysex.is_reset(entry.event) then
+      -- One at the start may come before the settings are sent again.
+      forget(entry.port)
+    elseif entry.tick == start then
       if key then settings[key] = nil end  -- replaced right away
     elseif SHARED[class] then
       set(key, entry, order, {entry.event})
