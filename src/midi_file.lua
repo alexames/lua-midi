@@ -34,6 +34,7 @@ local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
 local measure_map = require 'lua-midi.measure_map'
+local playback_state = require 'lua-midi.playback_state'
 local sysex = require 'lua-midi.sysex'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
@@ -131,6 +132,7 @@ end
 -- @param options table Optional; see `MidiFile.read`
 -- @return string Contents of the 'data' chunk, as much of it as there is
 --   in a lenient read
+-- @return boolean Whether the file ends before the chunk does
 -- @raise error if the file holds no MIDI data
 -- @local
 local function _read_riff(file, options)
@@ -146,7 +148,7 @@ local function _read_riff(file, options)
     if chunk_type == 'data' then
       local data = read_data(file, size)
       if size % 2 == 1 then file:read(1) end
-      return data
+      return data, #data < size
     end
     midi_io.readBytes(file, size + size % 2)
   end
@@ -591,9 +593,6 @@ local function _in_playing_order(tracks)
   return entries
 end
 
--- Device numbers that most devices respond to: all, and the default one
-local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
-
 --- Find the messages with which a file resets devices before it plays, and
 -- what it sends before them.
 -- These resets come before the first note on their MIDI port. If there is no
@@ -631,8 +630,7 @@ local function _find_opening(file)
       if (list.has_note or entry.tick <= list.tick)
           and sysex.is_reset(event) then
         is_opening = true
-        is_undone = is_undone or not event.data
-          or IS_COMMON_NUMBER[event.data[2]] ~= nil
+        is_undone = is_undone or playback_state.resets_most(event)
       end
       entry.is_opening, entry.is_undone = is_opening, is_undone
     end
@@ -720,6 +718,11 @@ local function _settings_after(file, previous)
   return settings
 end
 
+-- Ticks per quarter note of a file that is given no other time division, the
+-- same as in many other programs. The parts of a quarter note down to 128th
+-- notes, triplets and quintuplets all take a whole number of them.
+local DEFAULT_TICKS = 480
+
 --- MidiFile class for reading and writing Standard MIDI Files (SMF).
 -- @type MidiFile
 -- @field format number Format type (0, 1, or 2)
@@ -732,7 +735,7 @@ MidiFile = class 'MidiFile' {
   -- @function MidiFile:__init
   -- @param args_or_format number|table Either the format
   --   number (0, 1, or 2), or a table with keys
-  -- @param ticks number Number of ticks per quarter note (default 92)
+  -- @param ticks number Number of ticks per quarter note (default 480)
   -- @param tracks List|table Array of Track objects (default empty). A List
   --   is used as it is, and any other array is copied into one.
   -- @return MidiFile A new MidiFile instance
@@ -748,7 +751,7 @@ MidiFile = class 'MidiFile' {
       tracks = args_or_format.tracks
     end
     self.format = format or 1
-    self.ticks = ticks or 92
+    self.ticks = ticks or DEFAULT_TICKS
     self.tracks = midi_track.Track._to_list(tracks, 'Tracks')
     if not SmpteDivision:__isinstance(self.ticks) then
       validation.assert_ticks(self.ticks)
@@ -1292,11 +1295,19 @@ MidiFile = class 'MidiFile' {
   --- Join files so that each starts where the one before ends.
   -- The first tracks of all files make up the first track of the result, and
   -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
-  -- signature. A file has to be finished before the next one starts, and
-  -- simultaneous events are played in the order of the tracks. So if, for
-  -- example, a file starts with a note that just ended in a later track, its
-  -- tracks are moved down, which can add a track for each file. Tempo and
-  -- signatures at the end of a file go to the first track.
+  -- signature, and its title, which is the name of its first track. A file
+  -- with no title at its start is given an empty one, unless its length is 0,
+  -- if that of a file before would still apply.
+  --
+  -- A file has to be finished before the next one starts, and simultaneous
+  -- events are played in the order of the tracks. So if, for example, a file
+  -- starts with a note that just ended in a later track, the track of that
+  -- note is moved down with all that follow, which can add a track for each
+  -- file. If the first track of a file is moved, what describes the file
+  -- stays in the first track of the result: its tempo and signatures, its
+  -- names, which are repeated for its notes, and if it has no channel events,
+  -- all other meta events without a MIDI Channel Prefix. Tempo and signatures
+  -- at the end of a file go there too.
   --
   -- The result has the time division of the first file, to which the ticks of
   -- the others are rounded, and format 0 if all of the files do, otherwise
@@ -1319,12 +1330,20 @@ MidiFile = class 'MidiFile' {
     end
 
     local parts = {}
+    local is_titled = false  -- whether the title of a file before still applies
     for i, file in ipairs(converted) do
-      parts[i] = {
-        tracks = file.tracks,
-        length = file:get_length(),
-        settings = i > 1 and _settings_after(file, converted[i - 1]) or nil,
-      }
+      local length = file:get_length()
+      local settings = i > 1 and _settings_after(file, converted[i - 1]) or {}
+      local first = file.tracks[1] or midi_track.Track()
+      local title, _, tick = first:_find_name()
+      -- An empty title in a file of length 0 would come before that of the
+      -- next file, and the first one at a tick counts.
+      if is_titled and length > 0 and not (title and tick == 0) then
+        table.insert(settings, midi_event.SequenceNameEvent(0, ''))
+        is_titled = false
+      end
+      is_titled = is_titled or title ~= nil
+      parts[i] = {tracks = file.tracks, length = length, settings = settings}
     end
     local tracks = midi_track.Track._join(parts)
     return files[1]:_with_tracks(format, tracks)
@@ -1353,11 +1372,10 @@ MidiFile = class 'MidiFile' {
   -- has no note there, its settings may be for other files, so only the
   -- resets up to the tick of its first other message there count. The other
   -- files lose the resets they start with, and what they send to the port
-  -- before them, as a reset undoes it; a reset with a device number other
-  -- than 7Fh (all) and 10h (the default) does not count for that. Later
-  -- resets, such as those in the repetitions of a looped file, are only kept
-  -- in the first file and undo the settings of all files, so such a file is
-  -- better not the first one.
+  -- before them if one that resets most devices undoes it. Later resets,
+  -- such as those in the repetitions of a looped file, are only kept in the
+  -- first file and undo the settings of all files, so such a file is better
+  -- not the first one.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
@@ -1421,8 +1439,11 @@ MidiFile = class 'MidiFile' {
   -- @local
   _read_file = function(file, options)
     local file_type = file:read(4)
+    local is_riff_cut = false
     if file_type == 'RIFF' then
-      file = midi_io.string_reader(_read_riff(file, options))
+      local data
+      data, is_riff_cut = _read_riff(file, options)
+      file = midi_io.string_reader(data)
       file_type = file:read(4)
     end
     assert(file_type == 'MThd', 'Invalid MIDI file header')
@@ -1458,6 +1479,10 @@ MidiFile = class 'MidiFile' {
           table.insert(warnings, {message = compat.format(
             'Expected %d tracks, ignored %d more', tracks_count, ignored)})
         end
+      end
+      if is_riff_cut then
+        table.insert(warnings,
+          {message = 'RIFF file ends before its data chunk does'})
       end
       midi_file.tracks = tracks
       local is_valid, problem = midi_file:validate_format()
@@ -1501,18 +1526,21 @@ MidiFile = class 'MidiFile' {
   --   data are read as empty `TextEvent`s, undefined status bytes are kept
   --   as `EscapeEvent`s, a track ends at the first event that cannot be
   --   read, a track with a wrong length is read up to its end, tracks
-  --   missing from the end of the file are left out, and a format that does
-  --   not exist or does not allow the number of tracks is read as 1. The
-  --   result can be written to a file that is not damaged. The file header
-  --   still has to be valid. A file handle is read to its end, or in a RIFF
-  --   file, to that of the MIDI data.
+  --   missing from the end of the file are left out, a RIFF file may end
+  --   before its data chunk does, and a format that does not exist or does
+  --   not allow the number of tracks is read as 1. The result can be written
+  --   to a file that is not damaged. The file header still has to be valid.
+  --   A file handle is read to its end, or in a RIFF file, to that of the
+  --   MIDI data.
   -- @return MidiFile Parsed MIDI file
   -- @return table|nil With `lenient`, an array with a table for everything
   --   that was repaired or left out, empty for a sound file: `message`, a
   --   string, and `track`, the index of the track, if it is about one.
   --   There is none for what is not part of the music: chunks of other
   --   types, further data in the file header, zeros that pad a track, and
-  --   other data after the end of the last track.
+  --   other data after the end of the last track. A RIFF file that ends
+  --   before its data chunk does always gives one, even if only such data
+  --   is missing.
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')
