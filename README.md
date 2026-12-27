@@ -46,9 +46,14 @@ end
 
 -- Go through the events of all tracks in the order they are played
 for seconds, event, tick, track, port in song:playback_events() do
-  if event.class == midi.event.MarkerEvent then
-    print(seconds, event:get_text())
+  if event.class == midi.event.NoteBeginEvent then
+    print(seconds, midi.note_name(event.note_number))
   end
+end
+
+-- List markers, lyrics or other text with their times
+for _, marker in ipairs(song:get_texts(midi.event.MarkerEvent)) do
+  print(marker.seconds, marker.text)
 end
 
 -- Look up the time and key signature in effect at a tick

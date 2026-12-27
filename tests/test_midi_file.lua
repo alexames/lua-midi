@@ -337,4 +337,74 @@ describe('Playback events', function()
   end)
 end)
 
+describe('Texts', function()
+  local tempo = event.SetTempoEvent
+  local name, lyric = event.SequenceNameEvent, event.LyricEvent
+  local marker, cue = event.MarkerEvent, event.CueEvent
+
+  local function song()
+    return MidiFile{ticks = 100, tracks = {
+      Track{name(0, 'Song'), tempo(0, 500000), marker(100, 'A'),
+        tempo(0, 1000000), marker(100, 'B')},
+      Track{name(0, 'Voice'), NoteBeginEvent(50, 0, 60, 1), lyric(0, 'la'),
+        lyric(50, 'li'), NoteEndEvent(150, 0, 60, 0), lyric(0, '')},
+    }}
+  end
+
+  local function expect_texts(texts, expected)
+    expect(#texts).to.be_equal_to(#expected)
+    for i, text in ipairs(texts) do
+      expect(text.text).to.be_equal_to(expected[i][1])
+      expect(math.abs(text.seconds - expected[i][2]) < 1e-9).to.be_true()
+      expect(text.tick).to.be_equal_to(expected[i][3])
+      expect(text.track).to.be_equal_to(expected[i][4])
+      expect(text.event:get_text()).to.be_equal_to(expected[i][1])
+    end
+  end
+
+  it('should be listed in the order they are played', function()
+    local file = song()
+    local all = {
+      {'Song', 0, 0, 1}, {'Voice', 0, 0, 2}, {'la', 0.25, 50, 2},
+      {'A', 0.5, 100, 1}, {'li', 0.5, 100, 2}, {'B', 1.5, 200, 1},
+      {'', 2, 250, 2},
+    }
+    expect_texts(file:get_texts(), all)
+    expect_texts(file:get_texts(event.TextMetaEvent), all)
+    expect(file == song()).to.be_true()
+    local first = file:get_texts()[1].event
+    expect(rawequal(first, file.tracks[1].events[1])).to.be_true()
+    expect_texts(MidiFile():get_texts(), {})
+  end)
+
+  it('should be of the class that is asked for', function()
+    local file = song()
+    expect_texts(file:get_texts(marker),
+      {{'A', 0.5, 100, 1}, {'B', 1.5, 200, 1}})
+    expect_texts(file:get_texts(lyric),
+      {{'la', 0.25, 50, 2}, {'li', 0.5, 100, 2}, {'', 2, 250, 2}})
+    expect_texts(file:get_texts(cue), {})
+    for _, wrong in ipairs{
+      NoteBeginEvent, event.MetaEvent, event.SetTempoEvent, {}, 1, 'marker',
+    } do
+      local ok, message = pcall(function() file:get_texts(wrong) end)
+      expect(ok).to.be_false()
+      expect(message:match('test_midi_file%.lua:%d+: Class must be'))
+        .to.be_truthy()
+    end
+  end)
+
+  it('should be those of one pattern in format 2', function()
+    local file = song()
+    file.format = 2
+    -- Without the tempo of the other pattern
+    expect_texts(file:get_texts(lyric, 2),
+      {{'la', 0.25, 50, 2}, {'li', 0.5, 100, 2}, {'', 1.25, 250, 2}})
+    expect_texts(file:get_texts(nil, 1),
+      {{'Song', 0, 0, 1}, {'A', 0.5, 100, 1}, {'B', 1.5, 200, 1}})
+    expect(pcall(file.get_texts, file)).to.be_false()
+    expect(pcall(file.get_texts, file, lyric, 3)).to.be_false()
+  end)
+end)
+
 os.exit(run_unit_tests() == 0 and 0 or 1)
