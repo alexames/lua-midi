@@ -1279,11 +1279,19 @@ MidiFile = class 'MidiFile' {
   --- Join files so that each starts where the one before ends.
   -- The first tracks of all files make up the first track of the result, and
   -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
-  -- signature. A file has to be finished before the next one starts, and
-  -- simultaneous events are played in the order of the tracks. So if, for
-  -- example, a file starts with a note that just ended in a later track, its
-  -- tracks are moved down, which can add a track for each file. Tempo and
-  -- signatures at the end of a file go to the first track.
+  -- signature, and its title, which is the name of its first track. A file
+  -- with no title at its start is given an empty one, unless its length is 0,
+  -- if that of a file before would still apply.
+  --
+  -- A file has to be finished before the next one starts, and simultaneous
+  -- events are played in the order of the tracks. So if, for example, a file
+  -- starts with a note that just ended in a later track, the track of that
+  -- note is moved down with all that follow, which can add a track for each
+  -- file. If the first track of a file is moved, what describes the file
+  -- stays in the first track of the result: its tempo and signatures, its
+  -- names, which are repeated for its notes, and if it has no channel events,
+  -- all other meta events without a MIDI Channel Prefix. Tempo and signatures
+  -- at the end of a file go there too.
   --
   -- The result has the time division of the first file, to which the ticks of
   -- the others are rounded, and format 0 if all of the files do, otherwise
@@ -1305,12 +1313,20 @@ MidiFile = class 'MidiFile' {
     end
 
     local parts = {}
+    local is_titled = false  -- whether the title of a file before still applies
     for i, file in ipairs(converted) do
-      parts[i] = {
-        tracks = file.tracks,
-        length = file:get_length(),
-        settings = i > 1 and _settings_after(file, converted[i - 1]) or nil,
-      }
+      local length = file:get_length()
+      local settings = i > 1 and _settings_after(file, converted[i - 1]) or {}
+      local first = file.tracks[1] or midi_track.Track()
+      local title, _, tick = first:_find_name()
+      -- An empty title in a file of length 0 would come before that of the
+      -- next file, and the first one at a tick counts.
+      if is_titled and length > 0 and not (title and tick == 0) then
+        table.insert(settings, midi_event.SequenceNameEvent(0, ''))
+        is_titled = false
+      end
+      is_titled = is_titled or title ~= nil
+      parts[i] = {tracks = file.tracks, length = length, settings = settings}
     end
     local tracks = midi_track.Track._join(parts)
     return files[1]:_with_tracks(format, tracks)
