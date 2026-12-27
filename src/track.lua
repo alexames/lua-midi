@@ -289,9 +289,9 @@ end
 
 --- Divide the first track of a group that has to be moved.
 -- What it tells about the whole group stays in the first track. This is its
--- information without a channel prefix, or if the track also has channel
--- events, only its names. These are its own too then, so they are repeated
--- for the channel events that follow them.
+-- tempo and signatures, and all other information without a channel prefix,
+-- or if the track also has channel events, only its names. These are its own
+-- too then, so they are repeated for the channel events that follow them.
 -- @param entries table Array of entries in order, with their routing
 -- @return table Array of the entries that stay
 -- @return table Array of the entries to move
@@ -310,7 +310,9 @@ local function _divide_first(entries)
     if IS_SHARED_SETTING[class] or not entry.prefix and _is_information(event)
         and (not has_channel or class == midi_event.SequenceNameEvent) then
       table.insert(staying, entry)
-      if class == midi_event.SequenceNameEvent then
+      -- The first name at a tick counts.
+      if class == midi_event.SequenceNameEvent
+          and not (name and name.tick == entry.tick) then
         name = {tick = entry.tick, event = event}
       end
     else

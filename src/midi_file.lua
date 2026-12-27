@@ -694,8 +694,7 @@ end
 --- List the events a file needs at its start when it follows another.
 -- @param file MidiFile The file
 -- @param previous MidiFile The file before it
--- @return table Array of events for the first track: tempo, time and key
---   signature, and an empty name if that of the file before would apply
+-- @return table Array of tempo, time and key signature events
 -- @local
 local function _settings_after(file, previous)
   local is_set = {}
@@ -721,14 +720,6 @@ local function _settings_after(file, previous)
         table.insert(settings, value)
       end
     end
-  end
-
-  -- A name stays until the next one too.
-  local first = file.tracks[1] or midi_track.Track()
-  local first_before = previous.tracks[1] or midi_track.Track()
-  local name, _, tick = first:_find_name()
-  if not (name and tick == 0) and first_before:_find_name() then
-    table.insert(settings, midi_event.SequenceNameEvent(0, ''))
   end
   return settings
 end
@@ -1298,9 +1289,10 @@ MidiFile = class 'MidiFile' {
   -- events are played in the order of the tracks. So if, for example, a file
   -- starts with a note that just ended in a later track, the track of that
   -- note is moved down with all that follow, which can add a track for each
-  -- file. If this is the first track of the file, its names are also kept in
-  -- the first track of the result, and if it has no channel events, all of
-  -- its text without a MIDI Channel Prefix stays there. Tempo and signatures
+  -- file. If this is the first track of the file, what describes the file
+  -- stays in the first track of the result: its tempo and signatures, its
+  -- names, which are repeated for its notes, and if it has no channel events,
+  -- all other meta events without a MIDI Channel Prefix. Tempo and signatures
   -- at the end of a file go there too.
   --
   -- The result has the time division of the first file, to which the ticks of
@@ -1323,12 +1315,20 @@ MidiFile = class 'MidiFile' {
     end
 
     local parts = {}
+    local is_titled = false  -- whether the title of a file before still applies
     for i, file in ipairs(converted) do
-      parts[i] = {
-        tracks = file.tracks,
-        length = file:get_length(),
-        settings = i > 1 and _settings_after(file, converted[i - 1]) or nil,
-      }
+      local length = file:get_length()
+      local settings = i > 1 and _settings_after(file, converted[i - 1]) or {}
+      local first = file.tracks[1] or midi_track.Track()
+      local title, _, tick = first:_find_name()
+      -- An empty title in a file of length 0 would come before that of the
+      -- next file, and the first one at a tick counts.
+      if is_titled and length > 0 and not (title and tick == 0) then
+        table.insert(settings, midi_event.SequenceNameEvent(0, ''))
+        is_titled = false
+      end
+      is_titled = is_titled or title ~= nil
+      parts[i] = {tracks = file.tracks, length = length, settings = settings}
     end
     local tracks = midi_track.Track._join(parts)
     return files[1]:_with_tracks(format, tracks)

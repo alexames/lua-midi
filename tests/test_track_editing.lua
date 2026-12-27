@@ -333,6 +333,17 @@ describe('Joining files', function()
       off(100, 0, 60, 0), END(0)})
   end)
 
+  it('should repeat the first of several names at a tick', function()
+    local notes = Track{on(0, 0, 60, 1), off(100, 0, 60, 0)}
+    local song = file(1, 100, Track{name(0, 'Song'), name(0, 'Mix'),
+      on(0, 0, 60, 1), name(20, 'A'), name(0, 'B'), off(80, 0, 60, 0)})
+    local tracks =
+      MidiFile.concatenate{file(1, 100, Track{END(100)}, notes), song}.tracks
+    expect_track(tracks[2], Track{on(0, 0, 60, 1), off(100, 0, 60, 0),
+      name(0, 'Song'), on(0, 0, 60, 1), name(20, 'A'), off(80, 0, 60, 0),
+      END(0)})
+  end)
+
   it('should not add more names each time a file is joined', function()
     local function song(title)
       return file(1, 100,
@@ -356,7 +367,8 @@ describe('Joining files', function()
     local notes = Track{on(0, 0, 60, 1), off(100, 0, 60, 0)}
     local one = file(1, 100, Track{name(0, 'One'), END(100)}, notes)
     local untitled = file(1, 100, Track{END(100)}, notes)
-    local late = file(1, 100, Track{name(10, 'Late'), END(90)}, notes)
+    local late = file(1, 100, Track{text(10, 'a'), name(0, 'Late'),
+      END(90)}, notes)
     local channel = file(1, 100, Track{prefix(0, 0), name(0, 'Piano'),
       END(100)}, notes)
     local empty = file(1, 100)
@@ -374,6 +386,7 @@ describe('Joining files', function()
     expect(get_titles(one, channel, untitled))
       .to.be_equal_to('0:One 100: 100:Piano')
     expect(get_titles(one, empty, untitled)).to.be_equal_to('0:One 100:')
+    expect(get_titles(one, empty, one)).to.be_equal_to('0:One 100:One')
     expect(get_titles(untitled, untitled)).to.be_equal_to('')
     expect(get_titles(untitled, late)).to.be_equal_to('110:Late')
     expect(get_titles(empty, one)).to.be_equal_to('0:One')
