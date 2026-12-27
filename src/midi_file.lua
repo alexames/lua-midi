@@ -1324,8 +1324,8 @@ MidiFile = class 'MidiFile' {
   -- tempo, time and key signatures of the first file apply to all of them.
   -- Those of the others are left out, as are their sequence number and SMPTE
   -- offset. The ticks of the others are rounded to the first time division.
-  -- If one of them has a finer one, use `change_resolution` on the first file
-  -- before.
+  -- If one of them has a finer one, give it to the first file with
+  -- `change_resolution` before merging them.
   --
   -- Files that use the same channels of a MIDI port share the programs,
   -- controllers and notes of these channels.
@@ -1335,16 +1335,17 @@ MidiFile = class 'MidiFile' {
   -- starts with, the first file that has any. They are sent at the start,
   -- after all that this file sends to the port before them, and a GS or XG
   -- mode that they turn on applies to all files. To give a device time to
-  -- reset, `shift` the files before.
+  -- reset, `shift` all files before merging them.
   --
   -- A file starts with the resets before its first note on the port. If it
-  -- has no note there, its settings may be for other files, so only resets up
-  -- to the tick of the first of these count. The other files lose the resets
-  -- they start with, and what they send to the port before them, as a reset
-  -- undoes it; one with a device number other than 7Fh (all) and 10h (the
-  -- default) does not count for that. Later resets, such as those in the
-  -- repetitions of a looped file, are only kept in the first file and undo
-  -- the settings of all files, so such a file is better not the first one.
+  -- has no note there, its settings may be for other files, so only the
+  -- resets up to the tick of its first other message there count. The other
+  -- files lose the resets they start with, and what they send to the port
+  -- before them, as a reset undoes it; a reset with a device number other
+  -- than 7Fh (all) and 10h (the default) does not count for that. Later
+  -- resets, such as those in the repetitions of a looped file, are only kept
+  -- in the first file and undo the settings of all files, so such a file is
+  -- better not the first one.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
