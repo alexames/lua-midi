@@ -392,7 +392,8 @@ Track = class 'Track' {
   -- that differ in them are interleaved. A prefix lasts until the next
   -- channel event, so text without one is put before text of the same tick
   -- that has one. It still gets the prefix of text at an earlier tick if no
-  -- channel event lies between them. Prefix events that no text or system
+  -- channel event lies between them, or if moving it would reorder system
+  -- exclusive events or other messages. Prefix events that no text or system
   -- exclusive event needs are left out.
   -- @param tracks table Array of tracks
   -- @return Track A new track
