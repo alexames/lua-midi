@@ -68,6 +68,21 @@ describe('TrackEventsTests', function()
     end
   end)
 
+  it('should be the elements of any kind of array', function()
+    local named = llx.Table{name = 'Piano'}
+    named:insert(note_on)
+    named:insert(note_off)
+    local callable = setmetatable(
+      {note_on, note_off}, {__call = function() end})
+    for _, events in ipairs{named, callable, {note_on, note_off, nil, 1}} do
+      expect(#Track(events).events).to.be_equal_to(2)
+      expect(Track(events) == Track{note_on, note_off}).to.be_true()
+    end
+    for _, events in ipairs{'Piano', 1, true, function() end} do
+      expect(pcall(Track, events)).to.be_false()
+    end
+  end)
+
   it('should be the List that is given but a copy of a table', function()
     local list = llx.List{note_on}
     expect(rawequal(Track(list).events, list)).to.be_true()

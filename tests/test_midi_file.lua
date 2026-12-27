@@ -97,6 +97,14 @@ describe('MidiFileTracksTests', function()
     end
   end)
 
+  it('should be the elements of any kind of array', function()
+    local tracks = llx.Table{name = 'Song'}
+    tracks:insert(Track())
+    expect(#MidiFile{tracks = tracks}.tracks).to.be_equal_to(1)
+    expect(#MidiFile(1, 96, tracks).tracks).to.be_equal_to(1)
+    expect(pcall(MidiFile, 1, 480, 'song.mid')).to.be_false()
+  end)
+
   it('should be the List that is given but a copy of a table', function()
     local list, array = llx.List{Track()}, {Track()}
     expect(rawequal(MidiFile{tracks = list}.tracks, list)).to.be_true()

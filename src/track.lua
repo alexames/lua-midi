@@ -412,7 +412,26 @@ Track = class 'Track' {
   --   List is used as it is, and any other array is copied into one.
   -- @return Track A new Track instance
   __init = function(self, events)
-    self.events = llx.List:__isinstance(events) and events or llx.List(events)
+    self.events = Track._to_list(events, 'Events')
+  end,
+
+  --- Get a List with the elements of an array, or the array if it is a List.
+  -- `llx.List(array)` would call an array that can be called, such as an
+  -- `llx.Table`, and never return for a string.
+  -- @param array List|table|nil Array to copy
+  -- @param name string Name of the array for error messages
+  -- @return List The array or a new List
+  -- @raise error if the array is not a table
+  -- @local
+  _to_list = function(array, name)
+    if llx.List:__isinstance(array) then return array end
+    local list = llx.List{}
+    if not array then return list end
+    if type(array) ~= 'table' then
+      error(compat.format('%s must be an array, got %s', name, type(array)))
+    end
+    for i, value in ipairs(array) do list[i] = value end
+    return list
   end,
 
   --- Iterate over the events with their absolute ticks.

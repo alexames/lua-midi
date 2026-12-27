@@ -456,7 +456,7 @@ MidiFile = class 'MidiFile' {
     end
     self.format = format or 1
     self.ticks = ticks or 92
-    self.tracks = llx.List:__isinstance(tracks) and tracks or llx.List(tracks)
+    self.tracks = midi_track.Track._to_list(tracks, 'Tracks')
     if not SmpteDivision:__isinstance(self.ticks) then
       validation.assert_ticks(self.ticks)
     end
