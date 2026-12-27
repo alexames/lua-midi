@@ -230,6 +230,15 @@ describe('Channel states', function()
     expect(states:get(0).registered_parameters[0]).to.be_equal_to(129)
   end)
 
+  it('should not change with resets that are not for most devices', function()
+    local reset = midi.sysex.gs_reset()
+    local states = states_after(control(0, 7, 5), reset)
+    expect_state(states, '')
+    reset.data[2] = 0x11
+    states = states_after(control(0, 7, 5), reset)
+    expect_state(states, 'cc7=5')
+  end)
+
   it('should be forgotten when the device is reset', function()
     local all = 'bank_msb=1 bank_lsb=2 program=5 pitch_bend=0 pressure=9 '
       .. 'cc0=1 cc32=2 rpn0=256 nrpn130=384'

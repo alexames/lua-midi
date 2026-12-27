@@ -28,11 +28,13 @@
 
 local llx = require 'llx'
 local compat = require 'llx.compat'
+local arguments = require 'lua-midi.arguments'
 local channel_states = require 'lua-midi.channel_states'
 local midi_io = require 'lua-midi.io'
 local midi_event = require 'lua-midi.event'
 local event_map = require 'lua-midi.event_map'
 local measure_map = require 'lua-midi.measure_map'
+local playback_state = require 'lua-midi.playback_state'
 local sysex = require 'lua-midi.sysex'
 local midi_track = require 'lua-midi.track'
 local tempo_map = require 'lua-midi.tempo_map'
@@ -60,16 +62,6 @@ local _code_to_frame_rate = {
   [30] = 30,
 }
 
---- Assert that the fields of a SMPTE time division are valid.
--- @local
-local function _assert_smpte_division(frame_rate, ticks_per_frame)
-  if frame_rate == nil or not _frame_rate_to_code[frame_rate] then
-    error(compat.format('Invalid SMPTE frame rate: %s', tostring(frame_rate)))
-  end
-  validation.assert_8bit(ticks_per_frame, 'Ticks per frame')
-  assert(ticks_per_frame > 0, 'Ticks per frame must be at least 1')
-end
-
 --- SMPTE time division.
 -- Represents SMPTE-based timing (frames per second + ticks per frame)
 -- as a proper value type with equality, cloning, and string conversion.
@@ -86,7 +78,7 @@ SmpteDivision = class 'SmpteDivision' {
   -- @raise error if frame_rate is not a valid SMPTE rate, or
   --   ticks_per_frame does not fit in a byte
   __init = function(self, frame_rate, ticks_per_frame)
-    _assert_smpte_division(frame_rate, ticks_per_frame)
+    validation.assert_smpte_division(frame_rate, ticks_per_frame)
     self.frame_rate = frame_rate
     self.ticks_per_frame = ticks_per_frame
   end,
@@ -94,7 +86,7 @@ SmpteDivision = class 'SmpteDivision' {
   [decorated('encoded', property)] = {
     get = function(self)
       -- The fields may have been assigned since the constructor checked them.
-      _assert_smpte_division(self.frame_rate, self.ticks_per_frame)
+      validation.assert_smpte_division(self.frame_rate, self.ticks_per_frame)
       -- The high byte is the negative frame rate in two's complement; the
       -- low byte is the unsigned ticks per frame.
       return -_frame_rate_to_code[self.frame_rate] * 256
@@ -113,9 +105,14 @@ SmpteDivision = class 'SmpteDivision' {
   end,
 
   __tostring = function(self)
+    -- Anything may have been assigned to the fields.
+    local function text(value)
+      if type(value) ~= 'number' then return tostring(value) end
+      return compat.format('%g', value)
+    end
     return compat.format(
-      'SMPTE(%g fps, %d tpf)',
-      self.frame_rate, self.ticks_per_frame)
+      'SMPTE(%s fps, %s tpf)',
+      text(self.frame_rate), text(self.ticks_per_frame))
   end,
 }
 
@@ -135,6 +132,7 @@ end
 -- @param options table Optional; see `MidiFile.read`
 -- @return string Contents of the 'data' chunk, as much of it as there is
 --   in a lenient read
+-- @return boolean Whether the file ends before the chunk does
 -- @raise error if the file holds no MIDI data
 -- @local
 local function _read_riff(file, options)
@@ -150,7 +148,7 @@ local function _read_riff(file, options)
     if chunk_type == 'data' then
       local data = read_data(file, size)
       if size % 2 == 1 then file:read(1) end
-      return data
+      return data, #data < size
     end
     midi_io.readBytes(file, size + size % 2)
   end
@@ -595,9 +593,6 @@ local function _in_playing_order(tracks)
   return entries
 end
 
--- Device numbers that most devices respond to: all, and the default one
-local IS_COMMON_NUMBER = {[0x7F] = true, [0x10] = true}
-
 --- Find the messages with which a file resets devices before it plays, and
 -- what it sends before them.
 -- These resets come before the first note on their MIDI port. If there is no
@@ -635,8 +630,7 @@ local function _find_opening(file)
       if (list.has_note or entry.tick <= list.tick)
           and sysex.is_reset(event) then
         is_opening = true
-        is_undone = is_undone or not event.data
-          or IS_COMMON_NUMBER[event.data[2]] ~= nil
+        is_undone = is_undone or playback_state.resets_most(event)
       end
       entry.is_opening, entry.is_undone = is_opening, is_undone
     end
@@ -724,6 +718,11 @@ local function _settings_after(file, previous)
   return settings
 end
 
+-- Ticks per quarter note of a file that is given no other time division, the
+-- same as in many other programs. The parts of a quarter note down to 128th
+-- notes, triplets and quintuplets all take a whole number of them.
+local DEFAULT_TICKS = 480
+
 --- MidiFile class for reading and writing Standard MIDI Files (SMF).
 -- @type MidiFile
 -- @field format number Format type (0, 1, or 2)
@@ -736,7 +735,7 @@ MidiFile = class 'MidiFile' {
   -- @function MidiFile:__init
   -- @param args_or_format number|table Either the format
   --   number (0, 1, or 2), or a table with keys
-  -- @param ticks number Number of ticks per quarter note (default 92)
+  -- @param ticks number Number of ticks per quarter note (default 480)
   -- @param tracks List|table Array of Track objects (default empty). A List
   --   is used as it is, and any other array is copied into one.
   -- @return MidiFile A new MidiFile instance
@@ -752,7 +751,7 @@ MidiFile = class 'MidiFile' {
       tracks = args_or_format.tracks
     end
     self.format = format or 1
-    self.ticks = ticks or 92
+    self.ticks = ticks or DEFAULT_TICKS
     self.tracks = midi_track.Track._to_list(tracks, 'Tracks')
     if not SmpteDivision:__isinstance(self.ticks) then
       validation.assert_ticks(self.ticks)
@@ -784,6 +783,8 @@ MidiFile = class 'MidiFile' {
   -- @param ticks_per_frame number Ticks per frame (sub-frame resolution)
   -- @raise error if frame_rate is invalid
   set_smpte_timing = function(self, frame_rate, ticks_per_frame)
+    arguments.check(
+      validation.validate_smpte_division(frame_rate, ticks_per_frame))
     self.ticks = SmpteDivision(frame_rate, ticks_per_frame)
   end,
 
@@ -872,7 +873,8 @@ MidiFile = class 'MidiFile' {
     if not self:is_format_2() then
       error('get_pattern() is only valid for Format 2 files', 2)
     end
-    return self.tracks[index]
+    -- Lists have methods, so other keys can give something too.
+    return type(index) == 'number' and self.tracks[index] or nil
   end,
 
   --- Get the number of patterns/sequences (for format 2).
@@ -889,7 +891,8 @@ MidiFile = class 'MidiFile' {
   -- @local
   _simultaneous_tracks = function(self, pattern)
     if not self:is_format_2() then return self.tracks end
-    local track = self.tracks[pattern]
+    -- Lists have methods, so other keys can give something too.
+    local track = type(pattern) == 'number' and self.tracks[pattern]
     if not track then
       error('Format 2 files need the index of one of their patterns', 3)
     end
@@ -1026,7 +1029,7 @@ MidiFile = class 'MidiFile' {
   --     state.controllers[midi.controller.volume.value])
   -- end
   get_channel_states = function(self, tick, pattern)
-    assert(type(tick) == 'number', 'Tick must be a number')
+    arguments.check(type(tick) == 'number', 'Tick must be a number')
     local states = channel_states.ChannelStates()
     local entries = _in_playing_order(self:_simultaneous_tracks(pattern))
     for _, entry in ipairs(entries) do
@@ -1130,6 +1133,8 @@ MidiFile = class 'MidiFile' {
   to_ticks_per_quarter = function(self)
     if not self:is_smpte() then return self:clone() end
     local frame_rate, ticks_per_frame = self:get_smpte_timing()
+    arguments.check(
+      validation.validate_smpte_division(frame_rate, ticks_per_frame))
     local tempo = 1000000
     if frame_rate == 29.97 then
       -- The nominal name of 30000/1001 frames per second
@@ -1163,9 +1168,12 @@ MidiFile = class 'MidiFile' {
   -- @param options table Optional settings
   -- @return MidiFile A new MIDI file
   transpose = function(self, semitones, options)
-    return self:_map_tracks(function(track)
-      return track:transpose(semitones, options)
-    end)
+    arguments.check_transpose(semitones, options)
+    local tracks = llx.List{}
+    for _, track in ipairs(self.tracks) do
+      tracks:insert(track:transpose(semitones, options, 2))
+    end
+    return self:_with_tracks(self.format, tracks)
   end,
 
   --- Change the notes of every track and leave everything else as it is; see
@@ -1177,6 +1185,7 @@ MidiFile = class 'MidiFile' {
   --   track; returns a `Note`, or nil to leave the note out
   -- @return MidiFile A new MIDI file
   map_notes = function(self, transform)
+    arguments.check_function(transform, 'Transform')
     local tracks = llx.List{}
     for i, track in ipairs(self.tracks) do
       tracks:insert(track:_map_notes(function(note)
@@ -1196,6 +1205,7 @@ MidiFile = class 'MidiFile' {
   -- @param options table Optional settings
   -- @return MidiFile A new MIDI file
   quantize = function(self, grid, options)
+    arguments.check_quantize(grid, options)
     return self:_map_tracks(function(track)
       return track:quantize(grid, options)
     end)
@@ -1214,8 +1224,8 @@ MidiFile = class 'MidiFile' {
       error('Files with SMPTE time division have no ticks per quarter note',
         2)
     end
-    validation.assert_ticks(self.ticks)
-    validation.assert_ticks(ticks)
+    arguments.check(validation.validate_ticks(self.ticks))
+    arguments.check(validation.validate_ticks(ticks))
     local copy = self:_map_tracks(function(track)
       return track:scale_ticks(ticks / self.ticks)
     end)
@@ -1231,6 +1241,7 @@ MidiFile = class 'MidiFile' {
   -- @param factor number Positive factor
   -- @return MidiFile A new MIDI file
   scale_ticks = function(self, factor)
+    arguments.check_scale(factor)
     return self:_map_tracks(function(track)
       return track:scale_ticks(factor)
     end)
@@ -1243,6 +1254,7 @@ MidiFile = class 'MidiFile' {
   -- @usage
   -- local later = song:shift(4 * 480)  -- by 4 quarter notes of 480 ticks
   shift = function(self, ticks)
+    arguments.check_ticks(ticks, 'Ticks')
     return self:_map_tracks(function(track) return track:shift(ticks) end)
   end,
 
@@ -1261,6 +1273,7 @@ MidiFile = class 'MidiFile' {
   -- local part = song:slice(math.floor(map:seconds_to_tick(10)),
   --                         math.floor(map:seconds_to_tick(20)))
   slice = function(self, start, finish, options)
+    arguments.check_slice(start, finish, options)
     if self:is_format_2() then
       return self:_map_tracks(function(track)
         return track:slice(start, finish, options)
@@ -1276,6 +1289,7 @@ MidiFile = class 'MidiFile' {
   --   the index of its track; returns whether to keep the event
   -- @return MidiFile A new MIDI file
   filter = function(self, predicate)
+    arguments.check_function(predicate, 'Predicate')
     local index = 0
     return self:_map_tracks(function(track)
       index = index + 1
@@ -1288,11 +1302,19 @@ MidiFile = class 'MidiFile' {
   --- Join files so that each starts where the one before ends.
   -- The first tracks of all files make up the first track of the result, and
   -- so on; see `Track.concatenate`. Every file keeps its tempo, time and key
-  -- signature. A file has to be finished before the next one starts, and
-  -- simultaneous events are played in the order of the tracks. So if, for
-  -- example, a file starts with a note that just ended in a later track, its
-  -- tracks are moved down, which can add a track for each file. Tempo and
-  -- signatures at the end of a file go to the first track.
+  -- signature, and its title, which is the name of its first track. A file
+  -- with no title at its start is given an empty one, unless its length is 0,
+  -- if that of a file before would still apply.
+  --
+  -- A file has to be finished before the next one starts, and simultaneous
+  -- events are played in the order of the tracks. So if, for example, a file
+  -- starts with a note that just ended in a later track, the track of that
+  -- note is moved down with all that follow, which can add a track for each
+  -- file. If the first track of a file is moved, what describes the file
+  -- stays in the first track of the result: its tempo and signatures, its
+  -- names, which are repeated for its notes, and if it has no channel events,
+  -- all other meta events without a MIDI Channel Prefix. Tempo and signatures
+  -- at the end of a file go there too.
   --
   -- The result has the time division of the first file, to which the ticks of
   -- the others are rounded, and format 0 if all of the files do, otherwise
@@ -1302,6 +1324,7 @@ MidiFile = class 'MidiFile' {
   -- @raise error if a file has format 2, or if files with SMPTE time
   --   division are joined with files with another time division
   concatenate = function(files)
+    arguments.check_files(files)
     local converted = _with_same_division(files)
     local format = 0
     for _, file in ipairs(converted) do
@@ -1314,12 +1337,20 @@ MidiFile = class 'MidiFile' {
     end
 
     local parts = {}
+    local is_titled = false  -- whether the title of a file before still applies
     for i, file in ipairs(converted) do
-      parts[i] = {
-        tracks = file.tracks,
-        length = file:get_length(),
-        settings = i > 1 and _settings_after(file, converted[i - 1]) or nil,
-      }
+      local length = file:get_length()
+      local settings = i > 1 and _settings_after(file, converted[i - 1]) or {}
+      local first = file.tracks[1] or midi_track.Track()
+      local title, _, tick = first:_find_name()
+      -- An empty title in a file of length 0 would come before that of the
+      -- next file, and the first one at a tick counts.
+      if is_titled and length > 0 and not (title and tick == 0) then
+        table.insert(settings, midi_event.SequenceNameEvent(0, ''))
+        is_titled = false
+      end
+      is_titled = is_titled or title ~= nil
+      parts[i] = {tracks = file.tracks, length = length, settings = settings}
     end
     local tracks = midi_track.Track._join(parts)
     return files[1]:_with_tracks(format, tracks)
@@ -1348,11 +1379,10 @@ MidiFile = class 'MidiFile' {
   -- has no note there, its settings may be for other files, so only the
   -- resets up to the tick of its first other message there count. The other
   -- files lose the resets they start with, and what they send to the port
-  -- before them, as a reset undoes it; a reset with a device number other
-  -- than 7Fh (all) and 10h (the default) does not count for that. Later
-  -- resets, such as those in the repetitions of a looped file, are only kept
-  -- in the first file and undo the settings of all files, so such a file is
-  -- better not the first one.
+  -- before them if one that resets most devices undoes it. Later resets,
+  -- such as those in the repetitions of a looped file, are only kept in the
+  -- first file and undo the settings of all files, so such a file is better
+  -- not the first one.
   -- @param files table Array of MIDI files, at least one
   -- @return MidiFile A new MIDI file
   -- @raise error if a file has format 2, or if files with SMPTE time
@@ -1360,6 +1390,7 @@ MidiFile = class 'MidiFile' {
   -- @usage
   -- local song = MidiFile.merge{melody, accompaniment}
   merge = function(files)
+    arguments.check_files(files)
     local parts = {}
     local moved = {}  -- what to send first
     local reset_by = {}  -- by port, the index of the file whose resets it gets
@@ -1399,8 +1430,9 @@ MidiFile = class 'MidiFile' {
   -- @return MidiFile A new MIDI file
   -- @raise error if this is a format 2 file
   loop = function(self, count)
-    assert(type(count) == 'number' and count >= 1 and count < math.huge
-      and count % 1 == 0, 'Count must be a whole number from 1')
+    arguments.check_loop(count)
+    arguments.check(
+      not self:is_format_2(), 'Format 2 files cannot be joined')
     local files = {}
     for i = 1, count do files[i] = self end
     return MidiFile.concatenate(files)
@@ -1414,8 +1446,11 @@ MidiFile = class 'MidiFile' {
   -- @local
   _read_file = function(file, options)
     local file_type = file:read(4)
+    local is_riff_cut = false
     if file_type == 'RIFF' then
-      file = midi_io.string_reader(_read_riff(file, options))
+      local data
+      data, is_riff_cut = _read_riff(file, options)
+      file = midi_io.string_reader(data)
       file_type = file:read(4)
     end
     assert(file_type == 'MThd', 'Invalid MIDI file header')
@@ -1451,6 +1486,10 @@ MidiFile = class 'MidiFile' {
           table.insert(warnings, {message = compat.format(
             'Expected %d tracks, ignored %d more', tracks_count, ignored)})
         end
+      end
+      if is_riff_cut then
+        table.insert(warnings,
+          {message = 'RIFF file ends before its data chunk does'})
       end
       midi_file.tracks = tracks
       local is_valid, problem = midi_file:validate_format()
@@ -1494,18 +1533,21 @@ MidiFile = class 'MidiFile' {
   --   data are read as empty `TextEvent`s, undefined status bytes are kept
   --   as `EscapeEvent`s, a track ends at the first event that cannot be
   --   read, a track with a wrong length is read up to its end, tracks
-  --   missing from the end of the file are left out, and a format that does
-  --   not exist or does not allow the number of tracks is read as 1. The
-  --   result can be written to a file that is not damaged. The file header
-  --   still has to be valid. A file handle is read to its end, or in a RIFF
-  --   file, to that of the MIDI data.
+  --   missing from the end of the file are left out, a RIFF file may end
+  --   before its data chunk does, and a format that does not exist or does
+  --   not allow the number of tracks is read as 1. The result can be written
+  --   to a file that is not damaged. The file header still has to be valid.
+  --   A file handle is read to its end, or in a RIFF file, to that of the
+  --   MIDI data.
   -- @return MidiFile Parsed MIDI file
   -- @return table|nil With `lenient`, an array with a table for everything
   --   that was repaired or left out, empty for a sound file: `message`, a
   --   string, and `track`, the index of the track, if it is about one.
   --   There is none for what is not part of the music: chunks of other
   --   types, further data in the file header, zeros that pad a track, and
-  --   other data after the end of the last track.
+  --   other data after the end of the last track. A RIFF file that ends
+  --   before its data chunk does always gives one, even if only such data
+  --   is missing.
   -- @raise error if file is invalid or cannot be read
   -- @usage
   -- local song = MidiFile.read('song.mid')

@@ -12,6 +12,7 @@
 -- print(map:position_to_tick(5, 3))  -- measure 5, beat 3
 
 local llx = require 'llx'
+local arguments = require 'lua-midi.arguments'
 local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
@@ -91,7 +92,8 @@ MeasureMap = class 'MeasureMap' {
   -- @return number Ticks since the beat, a fraction if the beat does not
   --   fall on a tick
   tick_to_position = function(self, tick)
-    assert(type(tick) == 'number' and tick >= 0 and tick < math.huge,
+    arguments.check(
+      type(tick) == 'number' and tick >= 0 and tick < math.huge,
       'Tick must be a number from 0')
     local change = self:_find('tick', tick)
     local parts = (tick - change.tick) * change._parts_per_tick
@@ -115,14 +117,16 @@ MeasureMap = class 'MeasureMap' {
   --   on a tick
   position_to_tick = function(self, measure, beat, offset)
     beat, offset = beat or 1, offset or 0
-    assert(type(measure) == 'number' and measure >= 1 and measure % 1 == 0,
+    arguments.check(
+      type(measure) == 'number' and measure >= 1 and measure % 1 == 0,
       'Measure must be a whole number from 1')
     local change = self:_find('measure', measure)
-    assert(type(beat) == 'number' and beat >= 1 and beat % 1 == 0
+    arguments.check(type(beat) == 'number' and beat >= 1 and beat % 1 == 0
       and beat <= change.numerator,
       'Beat must be a whole number from 1 to the beats of the measure')
     local beats = (measure - change.measure) * change.numerator + beat - 1
-    assert(type(offset) == 'number' and offset >= 0 and offset < math.huge,
+    arguments.check(
+      type(offset) == 'number' and offset >= 0 and offset < math.huge,
       'Offset must be a number from 0')
     -- An offset that tick_to_position gave for a whole tick is a whole
     -- number of parts, apart from rounding.

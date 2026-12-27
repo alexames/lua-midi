@@ -238,6 +238,31 @@ describe('Chunks', function()
       MidiFile.from_bytes, data:sub(1, 18) .. '\255\255\255\255' .. 'abc')
     expect(message:find('wanted 4294967295 bytes, got 3', 1, true) ~= nil)
       .to.be_true()
+    -- A file is read in pieces.
+    local reader = midi_io.string_reader(
+      data:sub(1, 18) .. '\0\3\0\0' .. string.rep('a', 100000))
+    _, message = pcall(MidiFile.read, {read = reader.read})
+    expect(message:find('wanted 196608 bytes, got 100000', 1, true) ~= nil)
+      .to.be_true()
+  end)
+
+  it('should read from any object that can be read from', function()
+    local function read(size, ...)
+      local pieces = {...}
+      local reader = {read = function() return table.remove(pieces, 1) end}
+      return (midi_io.readBytes(reader, size))
+    end
+    expect(read(4, 'abcd')).to.be_equal_to('abcd')
+    expect(read(4, 'a', 'bc', 'd')).to.be_equal_to('abcd')
+    for _, pieces in ipairs{{}, {''}, {'a', 'bc'}, {'abc', '', 'd'},
+        {'abcde'}} do
+      local is_read, message = pcall(function()
+        local bytes = read(4, pieces[1], pieces[2], pieces[3])
+        return bytes
+      end)
+      expect(is_read).to.be_false()
+      expect(message:find('test_conformance', 1, true) ~= nil).to.be_true()
+    end
   end)
 
   it('should reject an event running past the end of its track', function()

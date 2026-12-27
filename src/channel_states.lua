@@ -19,9 +19,9 @@
 -- end
 
 local llx = require 'llx'
+local arguments = require 'lua-midi.arguments'
 local midi_event = require 'lua-midi.event'
 local playback_state = require 'lua-midi.playback_state'
-local sysex = require 'lua-midi.sysex'
 local validation = require 'lua-midi.validation'
 
 local _ENV, _M = llx.environment.create_module_environment()
@@ -81,7 +81,7 @@ ChannelStates = class 'ChannelStates' {
   __init = function(self)
     self._states = {}  -- by address, which is port * 16 + channel
     self._is_used = {}  -- by address
-    self._parameters = {}  -- by port
+    self._parameters = playback_state.new_parameter_state()
   end,
 
   --- Go through the channels that events were sent to.
@@ -112,8 +112,8 @@ ChannelStates = class 'ChannelStates' {
   -- @return table The state, which changes with the events that follow
   get = function(self, channel, port)
     port = port or 0
-    validation.assert_channel(channel)
-    validation.assert_8bit(port, 'Port')
+    arguments.check(validation.validate_channel(channel))
+    arguments.check(validation.validate_8bit(port, 'Port'))
     local address = port * 16 + channel
     local state = self._states[address]
     if not state then
@@ -128,16 +128,18 @@ ChannelStates = class 'ChannelStates' {
   -- Reset All Controllers sets modulation and the pedals (controllers 1 and
   -- 64 to 67) and the pressure to 0, expression (11) to 127, and the pitch
   -- bend to its center, and deselects parameters. Some devices reset other
-  -- controllers too. After a message that resets the device (see
+  -- controllers too. After a message that resets most devices (see
   -- `sysex.is_reset`), nothing is known about the channels of the port.
   -- @function ChannelStates:advance
   -- @param event TimedEvent Any event; one that sets nothing changes no state
   -- @param port number MIDI port it is sent to (default 0)
   advance = function(self, event, port)
     port = port or 0
+    arguments.check(arguments.is_event(event), 'Event expected')
+    arguments.check(validation.validate_8bit(port, 'Port'))
     if event.channel then
       self:_advance_channel(event, port)
-    elseif sysex.is_reset(event) then
+    elseif playback_state.resets_most(event) then
       self:_forget(port)
     end
   end,
@@ -171,10 +173,7 @@ ChannelStates = class 'ChannelStates' {
       _set_controller(state, number, event.value)
     end
 
-    local parameters =
-      self._parameters[port] or playback_state.new_parameter_state()
-    self._parameters[port] = parameters
-    local change = parameters:advance(event, port)
+    local change = self._parameters:advance(event, port)
     if change then
       local values = change.is_registered and state.registered_parameters
         or state.non_registered_parameters
@@ -185,7 +184,7 @@ ChannelStates = class 'ChannelStates' {
   --- Forget the settings of the channels of a port.
   -- @local
   _forget = function(self, port)
-    self._parameters[port] = nil
+    self._parameters:forget(port)
     for channel = 0, 15 do
       local state = self._states[port * 16 + channel]
       if state then
