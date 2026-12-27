@@ -713,7 +713,11 @@ MidiFile = class 'MidiFile' {
   playback_events = function(self, pattern)
     local entries = {}
     for i, track in ipairs(self:_simultaneous_tracks(pattern)) do
-      local index = self:is_format_2() and pattern or i
+      local index = i
+      if self:is_format_2() then
+        -- Lists count negative indexes from their end.
+        index = pattern < 0 and #self.tracks + 1 + pattern or pattern
+      end
       local port = 0
       for tick, event in track:absolute_events() do
         if event.class == midi_event.PortChannelPrefixEvent then
